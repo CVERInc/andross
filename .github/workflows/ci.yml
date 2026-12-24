@@ -16,13 +16,17 @@ jobs:
         run: swift --version
 
       # Nothing else here runs make-icon.swift, so a script that no longer
-      # compiles would go unnoticed. The render is kept as an artifact to compare
-      # with the committed icon; the checkout is put back before the build.
+      # compiles, or an icon that was not regenerated, would go unnoticed.
+      # The checkout is put back before the build.
       - name: Render the app icon
         run: |
-          ./scripts/make-icon.sh
           mkdir -p "$RUNNER_TEMP/icon"
+          iconutil -c iconset assets/andross.icns -o "$RUNNER_TEMP/committed.iconset"
+          cp assets/icon-1024.png "$RUNNER_TEMP/committed.iconset/"
+          ./scripts/make-icon.sh
           cp assets/icon-1024.png assets/andross.icns "$RUNNER_TEMP/icon/"
+          iconutil -c iconset assets/andross.icns -o "$RUNNER_TEMP/rendered.iconset"
+          cp assets/icon-1024.png "$RUNNER_TEMP/rendered.iconset/"
           git checkout -- assets
 
       - name: Keep the rendered icon
@@ -31,6 +35,9 @@ jobs:
           name: app-icon
           path: ${{ runner.temp }}/icon
           if-no-files-found: error
+
+      - name: Compare it with the committed icon
+        run: swift scripts/check-icon.swift "$RUNNER_TEMP/committed.iconset" "$RUNNER_TEMP/rendered.iconset"
 
       # Release build + zero-dependency unit tests (Command Line Tools ship no
       # XCTest/Testing, so the suite is a plain executable runner). The
