@@ -38,6 +38,36 @@ public struct LogBuffer: Sendable {
     }
 }
 
+/// One tile on the home grid: an app, and whose copy of it.
+public struct HomeApp: Codable, Hashable, Sendable, Identifiable {
+    public let packageName: String
+    public let userId: Int
+    /// The profile's name, for the second copy; nil for the foreground user's own.
+    public let profileName: String?
+    public var id: String { "\(userId):\(packageName)" }
+
+    public init(packageName: String, userId: Int, profileName: String? = nil) {
+        self.packageName = packageName
+        self.userId = userId
+        self.profileName = profileName
+    }
+}
+
+/// Everything reachable without switching users: the foreground user's apps,
+/// then — when that is the owner — the apps of the profiles running beside it.
+public func homeApps(users: [EmulatorManager.AndroidUser],
+                     currentUserId: Int,
+                     packages: (Int) -> [String]) -> [HomeApp] {
+    var apps = packages(currentUserId).map { HomeApp(packageName: $0, userId: currentUserId) }
+    guard currentUserId == 0 else { return apps }
+    for profile in users where profile.isProfile {
+        apps += packages(profile.userId).map {
+            HomeApp(packageName: $0, userId: profile.userId, profileName: profile.name)
+        }
+    }
+    return apps
+}
+
 /// Resolve which AVD an action should target.
 ///
 /// When a phone is running and we know which AVD it booted from, prefer that;

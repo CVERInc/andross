@@ -16,6 +16,14 @@ extension EmulatorManager {
         return AndrossParse.focusedPackage(from: result.stdout)
     }
 
+    /// Whether `packageName` is focused — and, when `userId` is given, whether
+    /// it is that user's copy.
+    public func isForeground(serial: String, packageName: String, userId: Int?) -> Bool {
+        let result = adb(serial, ["shell", "dumpsys window | grep -m1 mCurrentFocus"])
+        guard result.ok, AndrossParse.focusedPackage(from: result.stdout) == packageName else { return false }
+        return userId == nil || AndrossParse.focusedUserId(from: result.stdout) == userId
+    }
+
     /// Package of the device's default launcher (the surface the thin shell
     /// deliberately never shows).
     public func defaultLauncherPackage(serial: String) -> String? {

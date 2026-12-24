@@ -30,16 +30,22 @@ public enum AndrossParse {
 
     /// Parse `pm list users` output into user records.
     /// Lines look like: `UserInfo{0:Owner:c13} running` or `UserInfo{10:work:410}`.
-    public static func users(from output: String) -> [(userId: Int, name: String, isRunning: Bool)] {
-        var list: [(Int, String, Bool)] = []
+    /// The name is whatever the user typed, colons included, so the id is read
+    /// from the front and the hex flags from the back.
+    public static func users(from output: String) -> [(userId: Int, name: String, isRunning: Bool, isProfile: Bool)] {
+        let flagManagedProfile = 0x20, flagProfile = 0x1000   // android.content.pm.UserInfo
+        var list: [(Int, String, Bool, Bool)] = []
         for line in output.components(separatedBy: .newlines) {
             guard line.contains("UserInfo{"),
                   let start = line.firstIndex(of: "{"),
-                  let end = line.firstIndex(of: "}") else { continue }
+                  let end = line.lastIndex(of: "}") else { continue }
             let info = String(line[line.index(after: start)..<end])
             let parts = info.components(separatedBy: ":")
-            guard parts.count >= 2, let userId = Int(parts[0]) else { continue }
-            list.append((userId, parts[1], line.contains("running")))
+            guard parts.count >= 3, let userId = Int(parts[0]),
+                  let flags = Int(parts[parts.count - 1], radix: 16) else { continue }
+            let name = parts[1..<(parts.count - 1)].joined(separator: ":")
+            let isRunning = line[line.index(after: end)...].contains("running")
+            list.append((userId, name, isRunning, flags & (flagManagedProfile | flagProfile) != 0))
         }
         return list
     }
@@ -132,6 +138,15 @@ public enum AndrossParse {
         guard let component = inner.split(separator: " ").last else { return nil }
         let package = component.split(separator: "/").first.map(String.init)
         return (package?.isEmpty == false) ? package : nil
+    }
+
+    /// The Android user owning the focused window — the `u11` in
+    /// `mCurrentFocus=Window{4edce42 u11 com.example.app/…}`. Two copies of one
+    /// app share a package name, so the package alone can't say which is in front.
+    public static func focusedUserId(from output: String) -> Int? {
+        guard let match = output.range(of: #"mCurrentFocus=Window\{\S+ u\d+ "#, options: .regularExpression),
+              let token = output[match].split(separator: " ").last else { return nil }
+        return Int(token.dropFirst())
     }
 
     /// Parse `cmd package resolve-activity --brief …` output into the full
