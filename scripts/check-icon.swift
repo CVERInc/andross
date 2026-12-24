@@ -8,8 +8,12 @@
 import AppKit
 
 /// Average difference per channel (0-255) that still counts as the same picture.
-/// Resizing and edge smoothing vary a little between tools and macOS versions.
-let tolerance = 3.0
+///
+/// Tools and macOS versions shrink an image a little differently, and that shows
+/// only along edges, which fill more of a small icon: so the limit is loose at
+/// 16 px and tight at 1024. There it is 0.2, while making the notification half
+/// a unit thinner measures 0.39.
+func tolerance(side: Int) -> Double { 200 / Double(side) }
 
 func pixels(_ url: URL) -> (size: Int, bytes: [UInt8])? {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -53,7 +57,7 @@ for name in names {
     var sum = 0
     for i in 0..<a.bytes.count { sum += abs(Int(a.bytes[i]) - Int(b.bytes[i])) }
     let mean = Double(sum) / Double(a.bytes.count)
-    if mean > tolerance { failed = true }
+    if mean > tolerance(side: a.size) { failed = true }
     report.append("\(name) \(a.size)px \(String(format: "%.2f", mean))")
 }
 
