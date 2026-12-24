@@ -432,6 +432,10 @@ public final class ScrcpyClient: @unchecked Sendable {
         return [
             Bundle.main.resourceURL?.appendingPathComponent(bundleName),  // .app/Contents/Resources
             Bundle.main.bundleURL.appendingPathComponent(bundleName),     // swift run, tests
+            // Newer SwiftPM (seen with Swift 6.4) emits resource bundles in the
+            // standard macOS layout, one level deeper than the flat one above.
+            Bundle.main.resourceURL?.appendingPathComponent(bundleName + "/Contents/Resources"),
+            Bundle.main.bundleURL.appendingPathComponent(bundleName + "/Contents/Resources"),
             Bundle.main.resourceURL,                                      // resources copied in flat
         ].compactMap { $0 }
     }

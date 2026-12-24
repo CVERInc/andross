@@ -1158,6 +1158,15 @@ private class CustomGlassView: NSVisualEffectView {
     static let stripHeight: CGFloat = 64
 }
 
+/// Window-sized clip for the chip bar. Only the bar inside it takes the mouse;
+/// everywhere else presses fall through to the content below.
+private final class ChromeOverlayView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
+}
+
 /// The hover chip: hand-drawn traffic lights (borderless windows have no
 /// real ones — see the Probe 2 note on configureWindow) plus the window
 /// controls on the right, rendered directly on the glass, visible only
@@ -1465,6 +1474,8 @@ class ConfiguratorNSView: NSView {
     private var isProgrammaticMove = false
     private var isPositioningScheduled = false
     private var isConfigured = false
+    /// Set once the borderless setup has run; sizing before that is only recorded.
+    private var isWindowReady = false
     
     private func log(_ msg: String) {
         NSLog("[Andross] %@", msg)
@@ -1473,7 +1484,8 @@ class ConfiguratorNSView: NSView {
     func updateWindowSize(width: CGFloat, height: CGFloat) {
         self.targetWidth = width
         self.targetHeight = height
-        
+
+        guard isWindowReady else { return }
         guard let window = self.window else {
             log("[WARN] updateWindowSize called but self.window is nil!")
             return
@@ -1509,8 +1521,12 @@ class ConfiguratorNSView: NSView {
             }
             
             self.lastFrame = newFrame
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self, let window = self.window else { return }
+            // Hold on to the window from here rather than re-reading self.window
+            // inside the block: if this view happens to be detached when it runs,
+            // bailing out leaves the window at alpha 0 for good, since nothing
+            // schedules the reveal twice.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self = self, let window = window else { return }
                 self.isProgrammaticMove = true
                 window.setFrame(newFrame, display: true, animate: false)
                 self.lastFrame = newFrame
@@ -1554,9 +1570,25 @@ class ConfiguratorNSView: NSView {
         
         if isConfigured { return }
         isConfigured = true
-        
+
+        // Hide the window until it's sized and positioned, to avoid a flash.
+        window.alphaValue = 0.0
+
+        // This callback runs while SwiftUI is still installing its content view.
+        // Going borderless swaps the window's frame view, and on macOS 27 doing
+        // that mid-install loses the content altogether — so everything that
+        // reshapes the window waits one turn, until the install has finished.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.setUpWindow(window)
+        }
+    }
+
+    private func setUpWindow(_ window: NSWindow) {
         configureWindow(initial: true)
-        
+        installChrome(in: window)
+        isWindowReady = true
+
         // Register notifications and store initial frame
         self.lastFrame = window.frame
         NotificationCenter.default.addObserver(
@@ -1574,14 +1606,20 @@ class ConfiguratorNSView: NSView {
         
         // Ensure positioning and size are updated immediately when the window is available
         updateWindowSize(width: targetWidth, height: targetHeight)
+    }
 
-        // 2. Intercept and wrap the window content view in our CustomGlassView.
-        //    Borderless: the glass IS the content view (no separate strip
-        //    container needed — there's no system title bar height to
-        //    reserve space for). Every visible pixel in the window is this
-        //    view or something drawn inside it.
-        guard let originalContentView = window.contentView,
-              !(originalContentView is CustomGlassView) else {
+    /// Glass underneath, SwiftUI's own content view in the middle, chip bar on
+    /// top — all siblings under the window's frame view.
+    ///
+    /// The glass used to *be* the content view, with SwiftUI's view re-parented
+    /// inside it. On macOS 27 SwiftUI hosts the scene through
+    /// window.contentViewController, and replacing contentView drops that
+    /// controller and the whole interface with it: a window with a chip bar and
+    /// nothing else. So SwiftUI's content view stays exactly where it was put.
+    private func installChrome(in window: NSWindow) {
+        guard let content = window.contentView,
+              let frameView = content.superview,
+              !frameView.subviews.contains(where: { $0 is CustomGlassView }) else {
             return
         }
 
@@ -1608,45 +1646,51 @@ class ConfiguratorNSView: NSView {
         glassView.layer?.borderWidth = 1.5
         glassView.layer?.borderColor = NSColor(white: 1.0, alpha: 0.12).cgColor
 
-        // Swap content view
-        window.contentView = glassView
-
-        // Add original content view as subview of glass view
-        glassView.addSubview(originalContentView)
-        originalContentView.translatesAutoresizingMaskIntoConstraints = false
+        frameView.addSubview(glassView, positioned: .below, relativeTo: content)
+        glassView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            originalContentView.leadingAnchor.constraint(equalTo: glassView.leadingAnchor),
-            originalContentView.trailingAnchor.constraint(equalTo: glassView.trailingAnchor),
-            originalContentView.topAnchor.constraint(equalTo: glassView.topAnchor),
-            originalContentView.bottomAnchor.constraint(equalTo: glassView.bottomAnchor)
+            glassView.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
+            glassView.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
+            glassView.topAnchor.constraint(equalTo: frameView.topAnchor),
+            glassView.bottomAnchor.constraint(equalTo: frameView.bottomAnchor)
         ])
+
+        // The content is no longer inside the glass, so it needs the same
+        // rounding of its own or its square corners would show.
+        content.wantsLayer = true
+        content.layer?.cornerRadius = radius
+        content.layer?.cornerCurve = .continuous
+        content.layer?.masksToBounds = true
 
         // Chip bar (traffic lights + window controls), overlaid on the top
         // strip of the glass — on top of the regular SwiftUI content,
         // exactly where the old hand-drawn dots used to sit.
         let chipHost = ChipHostView(rootView: ChipBarView())
         chipHost.sizingOptions = []
-        glassView.addSubview(chipHost)
+        // The bar draws square, and at 64pt it is too short to carry the full
+        // 55pt continuous corner itself — so a window-sized layer clips it.
+        let overlay = ChromeOverlayView()
+        overlay.wantsLayer = true
+        overlay.layer?.cornerRadius = radius
+        overlay.layer?.cornerCurve = .continuous
+        overlay.layer?.masksToBounds = true
+        frameView.addSubview(overlay, positioned: .above, relativeTo: content)
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(chipHost)
         chipHost.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            chipHost.leadingAnchor.constraint(equalTo: glassView.leadingAnchor),
-            chipHost.trailingAnchor.constraint(equalTo: glassView.trailingAnchor),
-            chipHost.topAnchor.constraint(equalTo: glassView.topAnchor),
+            overlay.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: frameView.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: frameView.bottomAnchor),
+            chipHost.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
+            chipHost.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
+            chipHost.topAnchor.constraint(equalTo: overlay.topAnchor),
             chipHost.heightAnchor.constraint(equalToConstant: CustomGlassView.stripHeight)
         ])
 
-        // Hide standard window background visual effect views (siblings of content view under NSThemeFrame)
-        if let rootView = glassView.superview {
-            for subview in rootView.subviews {
-                if subview !== glassView {
-                    let className = String(describing: type(of: subview))
-                    if subview is NSVisualEffectView || className.contains("VisualEffectView") {
-                        subview.isHidden = true
-                        subview.alphaValue = 0.0
-                    }
-                }
-            }
-        }
+        // Hide the system's own background effect views; ours stays.
+        clearBackgrounds()
     }
 
     deinit {
@@ -1720,7 +1764,7 @@ class ConfiguratorNSView: NSView {
         
         // 1. Hide the window's own native visual effect views (siblings of contentView under rootView)
         for subview in rootView.subviews {
-            if subview !== contentView {
+            if subview !== contentView && !(subview is CustomGlassView) {
                 let className = String(describing: type(of: subview))
                 if subview is NSVisualEffectView || className.contains("VisualEffectView") {
                     subview.isHidden = true
@@ -1782,7 +1826,6 @@ class ConfiguratorNSView: NSView {
             window.isRestorable = false
             window.identifier = nil
             window.restorationClass = nil
-            window.alphaValue = 0.0 // Hide window initially to prevent flickering/visual flash
             window.center() // Center on screen on first load
         }
         
