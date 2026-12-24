@@ -2,7 +2,15 @@ import Foundation
 
 // MARK: - Identity (user profile) sandboxes & packages
 //
-// Identity sandboxes are Android multi-user profiles (`pm create-user`).
+// An identity is an Android user, in one of two shapes:
+//
+//   profile   — lives alongside the owner (Android's "work profile" type). Both
+//               run at once, on one home screen, with separate app data, photos
+//               and contacts. Android allows one per phone.
+//   full user — a separate session behind `am switch-user`; one in front at a
+//               time. What every identity was before, and what any beyond the
+//               first profile still is.
+//
 // All commands are pinned to an explicit device serial.
 
 extension EmulatorManager {
@@ -11,11 +19,14 @@ extension EmulatorManager {
         public let userId: Int
         public let name: String
         public let isRunning: Bool
+        /// Runs alongside the owner rather than being switched to.
+        public let isProfile: Bool
 
-        public init(userId: Int, name: String, isRunning: Bool) {
+        public init(userId: Int, name: String, isRunning: Bool, isProfile: Bool = false) {
             self.userId = userId
             self.name = name
             self.isRunning = isRunning
+            self.isProfile = isProfile
         }
     }
 
@@ -24,7 +35,7 @@ extension EmulatorManager {
         let result = adb(serial, ["shell", "pm", "list", "users"])
         guard result.ok else { return [] }
         return AndrossParse.users(from: result.stdout).map {
-            AndroidUser(userId: $0.userId, name: $0.name, isRunning: $0.isRunning)
+            AndroidUser(userId: $0.userId, name: $0.name, isRunning: $0.isRunning, isProfile: $0.isProfile)
         }
     }
 
@@ -35,14 +46,22 @@ extension EmulatorManager {
         return Int(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
     }
 
-    /// Create a new identity sandbox; returns the new user id on success.
+    /// Create a new identity: a profile alongside the owner when the phone still
+    /// has room for one, otherwise a full user to switch to.
     @discardableResult
-    public func createUser(serial: String, name: String) -> Int? {
-        let result = adb(serial, ["shell", "pm", "create-user", name])
-        guard result.ok,
-              let userId = AndrossParse.createdUserId(from: result.stdout) else { return nil }
-        adb(serial, ["shell", "am", "start-user", "\(userId)"])
-        return userId
+    public func createUser(serial: String, name: String) -> AndroidUser? {
+        let shapes: [(isProfile: Bool, options: [String])] = [
+            (true, ["--profileOf", "0", "--user-type", "android.os.usertype.profile.MANAGED"]),
+            (false, []),
+        ]
+        for shape in shapes {
+            let result = adb(serial, ["shell", "pm", "create-user"] + shape.options + [Shell.quoted(name)])
+            guard result.ok,
+                  let userId = AndrossParse.createdUserId(from: result.stdout) else { continue }
+            let started = adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"]).ok
+            return AndroidUser(userId: userId, name: name, isRunning: started, isProfile: shape.isProfile)
+        }
+        return nil
     }
 
     /// Switch the foreground UI to the specified identity.
@@ -78,18 +97,26 @@ extension EmulatorManager {
         adb(serial, ["shell", "pm", "install-existing", "--user", "\(userId)", packageName]).ok
     }
 
-    /// Launch an app on the device for the current foreground identity.
+    /// Launch an app — for the foreground identity, or for `userId`'s copy of it.
     /// Resolves the app's launcher activity and starts it directly with
     /// `am start` — monkey aborts (exit 251) on freshly booted devices.
     @discardableResult
-    public func launchApp(serial: String, packageName: String) -> Bool {
-        let resolve = adb(serial, ["shell", "cmd", "package", "resolve-activity", "--brief",
+    public func launchApp(serial: String, packageName: String, userId: Int? = nil) -> Bool {
+        let asUser = userId.map { ["--user", "\($0)"] } ?? []
+        // A profile may be stopped; its apps can't open until it is running.
+        if let userId, userId != 0 {
+            adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"])
+        }
+        let resolve = adb(serial, ["shell", "cmd", "package", "resolve-activity", "--brief"] + asUser + [
                                    "-a", "android.intent.action.MAIN",
                                    "-c", "android.intent.category.LAUNCHER", packageName])
         if resolve.ok, let component = AndrossParse.resolvedComponent(from: resolve.stdout) {
-            return adb(serial, ["shell", "am", "start", "-n", component]).ok
+            return adb(serial, ["shell", "am", "start"] + asUser + ["-n", component]).ok
         }
-        // Fallback when resolution fails (e.g. unusual manifest).
+        // Fallback when resolution fails (e.g. unusual manifest). monkey can't be
+        // told which user to act as, so it must never stand in for a second
+        // identity: it would open the owner's copy instead.
+        guard userId == nil || userId == 0 else { return false }
         return adb(serial, ["shell", "monkey", "-p", packageName,
                             "-c", "android.intent.category.LAUNCHER", "1"]).ok
     }
@@ -102,12 +129,13 @@ extension EmulatorManager {
     /// confirm via the focused package. Returns true once the app is in front.
     @discardableResult
     public func launchUntilForeground(serial: String, packageName: String,
+                                      userId: Int? = nil,
                                       attempts: Int = 8,
                                       settleSeconds: TimeInterval = 2) -> Bool {
         for _ in 0..<max(attempts, 1) {
-            _ = launchApp(serial: serial, packageName: packageName)
+            _ = launchApp(serial: serial, packageName: packageName, userId: userId)
             Thread.sleep(forTimeInterval: settleSeconds)
-            if foregroundPackage(serial: serial) == packageName {
+            if isForeground(serial: serial, packageName: packageName, userId: userId) {
                 return true
             }
         }

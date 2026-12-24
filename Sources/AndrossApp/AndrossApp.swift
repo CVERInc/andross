@@ -153,16 +153,30 @@ final class AppModel: ObservableObject {
     @Published var activeDeviceName = ""
     @Published var activeSerial: String? = nil
     @Published var ownerPackages: [String] = []
-    @Published var activePackages: [String] = []
+    @Published var activeApps: [HomeApp] = []
     @Published var runningAVDNames: Set<String> = []
     /// App waiting for the phone to finish booting (tile tapped while off).
-    @Published var pendingLaunch: String? = nil
+    @Published var pendingLaunch: HomeApp? = nil
     /// Last-known apps, so the home grid survives the phone being off.
-    @Published var cachedPackages: [String] = UserDefaults.standard.stringArray(forKey: "cachedPackages") ?? []
+    @Published var cachedApps: [HomeApp] = AppModel.loadCachedApps() {
+        didSet {
+            guard cachedApps != oldValue else { return }
+            UserDefaults.standard.set(try? JSONEncoder().encode(cachedApps), forKey: "cachedApps")
+        }
+    }
+
+    private static func loadCachedApps() -> [HomeApp] {
+        guard let data = UserDefaults.standard.data(forKey: "cachedApps") else {
+            // Written by versions that only knew package names.
+            return (UserDefaults.standard.stringArray(forKey: "cachedPackages") ?? [])
+                .map { HomeApp(packageName: $0, userId: 0) }
+        }
+        return (try? JSONDecoder().decode([HomeApp].self, from: data)) ?? []
+    }
 
     /// What the home grid shows: live list when the phone is on,
     /// last-known list when it's off.
-    var homePackages: [String] { activeSerial != nil ? activePackages : cachedPackages }
+    var homeApps: [HomeApp] { activeSerial != nil ? activeApps : cachedApps }
     
     // Storage statistics
     @Published var hostAppSize = ""
@@ -298,9 +312,8 @@ final class AppModel: ObservableObject {
                 // Invariant: no phones → no home-grid cache. Enforced on every
                 // refresh (not just on delete) so a phone removed in a past
                 // session can't leave ghost tiles that boot nothing.
-                if list.isEmpty && !self.cachedPackages.isEmpty {
-                    self.cachedPackages = []
-                    UserDefaults.standard.removeObject(forKey: "cachedPackages")
+                if list.isEmpty {
+                    self.cachedApps = []
                 }
             }
         }
@@ -481,14 +494,14 @@ final class AppModel: ObservableObject {
             var users: [EmulatorManager.AndroidUser] = []
             var currentId = 0
             var packages: [String] = []
-            var currentPackages: [String] = []
+            var apps: [HomeApp] = []
             if let serial {
                 users = manager.listUsers(serial: serial)
                 currentId = manager.currentUserId(serial: serial)
                 packages = manager.listThirdPartyPackages(serial: serial, userId: 0)
-                currentPackages = currentId == 0
-                    ? packages
-                    : manager.listThirdPartyPackages(serial: serial, userId: currentId)
+                apps = AndrossCore.homeApps(users: users, currentUserId: currentId) { userId in
+                    userId == 0 ? packages : manager.listThirdPartyPackages(serial: serial, userId: userId)
+                }
             }
 
             await MainActor.run {
@@ -496,18 +509,17 @@ final class AppModel: ObservableObject {
                 // state actually changed — this runs on a 6s poll.
                 let changed = self.activeSerial != serial
                     || self.activeIdentityId != currentId
-                    || self.activePackages != currentPackages
+                    || self.activeApps != apps
 
                 self.activeSerial = serial
                 self.identities = users
                 self.activeIdentityId = currentId
                 self.ownerPackages = packages
-                self.activePackages = currentPackages
+                self.activeApps = apps
                 self.activeDeviceName = running.first?.avdName ?? ""
                 self.runningAVDNames = Set(running.map { $0.avdName })
-                if serial != nil, self.cachedPackages != currentPackages {
-                    self.cachedPackages = currentPackages
-                    UserDefaults.standard.set(currentPackages, forKey: "cachedPackages")
+                if serial != nil {
+                    self.cachedApps = apps
                 }
                 if changed {
                     self.refreshStorageStats()
@@ -522,18 +534,22 @@ final class AppModel: ObservableObject {
             log("No phone is running — start one first.")
             return
         }
-        log("Creating new identity sandbox [\(name)]...")
+        log("Adding profile [\(name)]…")
 
         Task.detached(priority: .userInitiated) {
-            if let newId = EmulatorManager.shared.createUser(serial: serial, name: name) {
+            if let user = EmulatorManager.shared.createUser(serial: serial, name: name) {
                 await MainActor.run {
-                    self.log("Identity [\(name)] created (ID: \(newId)). Use Clone to enable apps for it.")
                     self.refreshIdentities()
-                    self.switchIdentity(id: newId)
+                    if user.isProfile {
+                        self.log("Profile [\(name)] is ready and runs alongside your own. Add an app to it to get a second copy.")
+                    } else {
+                        self.log("Profile [\(name)] is ready. A phone keeps one profile alongside your own, so this one is separate — switch to it to use it.")
+                        self.switchIdentity(id: user.userId)
+                    }
                 }
             } else {
                 await MainActor.run {
-                    self.log("Failed to create identity [\(name)].")
+                    self.log("Couldn't add profile [\(name)].")
                 }
             }
         }
@@ -558,7 +574,19 @@ final class AppModel: ObservableObject {
     func deleteIdentity(id: Int) {
         guard id != 0 else { return } // ID 0 is Owner, cannot be deleted
         guard let serial = activeSerial else { return }
-        log("Removing identity ID: \(id)...")
+
+        // Unlike a phone, a profile can't go to the Trash: Android erases it in
+        // place, logins and chats included. So it has to be asked for twice.
+        let name = identities.first { $0.userId == id }?.name ?? "this profile"
+        let alert = NSAlert()
+        alert.messageText = "Erase [\(name)] and everything in it?"
+        alert.informativeText = "Every app, login and chat in this profile is erased from the phone. This can't be undone."
+        alert.alertStyle = .critical
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Erase Profile").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        log("Erasing profile [\(name)]…")
         Task.detached(priority: .userInitiated) {
             let ok = EmulatorManager.shared.deleteUser(serial: serial, id: id)
             await MainActor.run {
@@ -574,15 +602,15 @@ final class AppModel: ObservableObject {
 
     /// Tile tapped while the phone is off: boot it, then launch the app —
     /// the user never has to think about "booting a phone".
-    func bootAndLaunch(packageName: String) {
+    func bootAndLaunch(_ app: HomeApp) {
         guard pendingLaunch == nil else { return }
         guard let name = selectedAVD ?? avds.first else {
             activeApp = .devices
             return
         }
         let headless = headlessBoot
-        pendingLaunch = packageName
-        log("Starting the phone for \(AppCatalog.displayName(for: packageName))…")
+        pendingLaunch = app
+        log("Starting the phone for \(AppCatalog.displayName(for: app.packageName))…")
         guard EmulatorManager.shared.startAVD(name: name, headless: headless) else {
             pendingLaunch = nil
             log("Couldn't start the phone — the engine isn't installed yet.")
@@ -593,7 +621,7 @@ final class AppModel: ObservableObject {
             var launched = false
             if let serial {
                 launched = EmulatorManager.shared.launchUntilForeground(
-                    serial: serial, packageName: packageName)
+                    serial: serial, packageName: app.packageName, userId: app.userId)
             }
             await MainActor.run {
                 self.pendingLaunch = nil
@@ -603,7 +631,7 @@ final class AppModel: ObservableObject {
                     if launched && headless {
                         withAnimation(.easeIn(duration: 0.15)) { self.activeApp = .screen }
                     } else if !launched {
-                        self.log("\(AppCatalog.displayName(for: packageName)) didn't open — tap it again.")
+                        self.log("\(AppCatalog.displayName(for: app.packageName)) didn't open — tap it again.")
                     }
                 } else {
                     self.log("The phone didn't finish starting in time.")
@@ -784,14 +812,15 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func launchApp(packageName: String) {
+    func launchApp(_ app: HomeApp) {
         guard let serial = activeSerial else { return }
-        log("Opening \(AppCatalog.displayName(for: packageName)) on \(activeDisplayName)…")
+        let name = AppCatalog.displayName(for: app.packageName)
+        log("Opening \(name) on \(activeDisplayName)…")
         Task.detached(priority: .userInitiated) {
-            let ok = EmulatorManager.shared.launchApp(serial: serial, packageName: packageName)
+            let ok = EmulatorManager.shared.launchApp(serial: serial, packageName: app.packageName, userId: app.userId)
             if !ok {
                 await MainActor.run {
-                    self.log("Couldn't open \(AppCatalog.displayName(for: packageName)).")
+                    self.log("Couldn't open \(name).")
                 }
             }
         }
@@ -861,15 +890,18 @@ final class AppModel: ObservableObject {
 
     func cloneApp(packageName: String, toUser userId: Int) {
         guard let serial = activeSerial else { return }
-        log("Cloning \(packageName) to identity ID \(userId)...")
+        let appName = AppCatalog.displayName(for: packageName)
+        let profile = identities.first { $0.userId == userId }?.name ?? "the profile"
+        log("Adding \(appName) to [\(profile)]…")
         Task.detached(priority: .userInitiated) {
             let ok = EmulatorManager.shared.cloneApp(serial: serial, packageName: packageName, toUser: userId)
             await MainActor.run {
                 if ok {
-                    self.log("\(packageName) is now enabled for identity \(userId).")
+                    self.log("\(appName) is now in [\(profile)], with its own login and data.")
+                    self.refreshIdentities()
                     self.refreshStorageStats()
                 } else {
-                    self.log("Failed to clone \(packageName).")
+                    self.log("Couldn't add \(appName) to [\(profile)].")
                 }
             }
         }
@@ -1117,8 +1149,7 @@ final class AppModel: ObservableObject {
                     // last-known set, not keyed per phone, so it clears only once
                     // the last phone is gone.
                     if remaining.isEmpty {
-                        self.cachedPackages = []
-                        UserDefaults.standard.removeObject(forKey: "cachedPackages")
+                        self.cachedApps = []
                     }
                     self.refreshIdentities()
                 }
@@ -1912,14 +1943,14 @@ struct ContentView: View {
                                 .help("Open the phone's screen here")
                                 .accessibilityLabel("Open Screen")
                                 .padding(.top, 8)
-                            } else if !model.homePackages.isEmpty {
+                            } else if !model.homeApps.isEmpty {
                                 Text(model.pendingLaunch != nil ? "Starting the phone…" : "Phone is off — tap an app to start it.")
                                     .font(.caption2)
                                     .foregroundStyle(Color.slateTextDim)
                                     .padding(.top, 12)
                             }
 
-                            if model.homePackages.isEmpty {
+                            if model.homeApps.isEmpty {
                                 Spacer()
                                 VStack(spacing: 10) {
                                     Image(systemName: "square.and.arrow.down")
@@ -1937,14 +1968,14 @@ struct ContentView: View {
                             } else {
                                 ScrollView {
                                     LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 18), count: model.isLandscape ? 6 : 3), spacing: 20) {
-                                        ForEach(model.homePackages, id: \.self) { pkg in
-                                            androidAppIcon(packageName: pkg,
+                                        ForEach(model.homeApps) { app in
+                                            androidAppIcon(app,
                                                            dimmed: model.activeSerial == nil,
-                                                           busy: model.pendingLaunch == pkg) {
+                                                           busy: model.pendingLaunch == app) {
                                                 if model.activeSerial != nil {
-                                                    model.launchApp(packageName: pkg)
+                                                    model.launchApp(app)
                                                 } else {
-                                                    model.bootAndLaunch(packageName: pkg)
+                                                    model.bootAndLaunch(app)
                                                 }
                                             }
                                         }
@@ -2243,10 +2274,10 @@ struct ContentView: View {
     /// (we can't cheaply extract real icons from APKs) + display name.
     /// `dimmed` marks tiles shown while the phone is off; `busy` shows the
     /// boot-in-progress spinner.
-    private func androidAppIcon(packageName: String, dimmed: Bool = false, busy: Bool = false,
+    private func androidAppIcon(_ app: HomeApp, dimmed: Bool = false, busy: Bool = false,
                                 action: @escaping () -> Void) -> some View {
-        let name = AppCatalog.displayName(for: packageName)
-        let color = Self.avatarPalette[abs(packageName.hashValue) % Self.avatarPalette.count]
+        let name = AppCatalog.displayName(for: app.packageName)
+        let color = Self.avatarPalette[abs(app.packageName.hashValue) % Self.avatarPalette.count]
         return Button(action: action) {
             VStack(spacing: 7) {
                 ZStack {
@@ -2273,11 +2304,24 @@ struct ContentView: View {
                     .truncationMode(.tail)
                     .foregroundStyle(Color.white.opacity(dimmed && !busy ? 0.6 : 0.9))
                     .frame(maxWidth: 82)
+
+                // Two copies of one app look identical; the name is what tells
+                // you which account you are about to speak as.
+                if let profileName = app.profileName {
+                    Text(profileName)
+                        .font(.system(size: 9, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(Color.androidGreen.opacity(dimmed && !busy ? 0.6 : 1))
+                        .frame(maxWidth: 82)
+                        .padding(.top, -4)
+                }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
         .buttonStyle(.plain)
-        .help(packageName)
-        .accessibilityLabel(name)
+        .help(app.packageName)
+        .accessibilityLabel(app.profileName.map { "\(name), \($0)" } ?? name)
     }
 }
 
@@ -2439,7 +2483,9 @@ struct ProfilesSection: View {
                             Text(user.name)
                                 .font(.body).bold()
                                 .foregroundStyle(user.userId == model.activeIdentityId ? Color.white : Color.slateTextDim)
-                            Text("User ID: \(user.userId)")
+                            Text(user.userId == 0 ? "Yours"
+                                 : user.isProfile ? "Runs alongside yours"
+                                 : "Separate — switch to use it")
                                 .font(.caption2)
                                 .foregroundStyle(Color.slateTextDim)
                         }
@@ -2459,7 +2505,7 @@ struct ProfilesSection: View {
                             }
                             .menuStyle(.borderlessButton)
                             .fixedSize()
-                            .help("Add an installed app to this identity")
+                            .help("Add an installed app to this profile")
                         }
 
                         if user.userId == model.activeIdentityId {
@@ -2470,11 +2516,15 @@ struct ProfilesSection: View {
                                 .foregroundStyle(Color.androidGreen)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                         } else {
-                            Button("Switch") {
-                                model.switchIdentity(id: user.userId)
+                            // A profile is already there beside you; there is
+                            // nothing to switch to.
+                            if !user.isProfile {
+                                Button("Switch") {
+                                    model.switchIdentity(id: user.userId)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
 
                             if user.userId != 0 {
                                 Button {

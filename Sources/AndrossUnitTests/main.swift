@@ -71,6 +71,36 @@ expectEqual(users.count, 3, "users parses three identities")
 expect(users[0].userId == 0 && users[0].name == "Owner" && users[0].isRunning, "owner row parsed with running state")
 expect(users[1].userId == 10 && users[1].name == "line-work" && !users[1].isRunning, "secondary row parsed, not running")
 expectEqual(users[2].name, "line-creator", "third row name parsed")
+expect(!users.contains { $0.isProfile }, "full users are not profiles")
+
+// Captured from Android 14 with a work-type and a clone-type profile.
+let profileUsers = AndrossParse.users(from: """
+Users:
+\tUserInfo{0:Owner:4c13} running
+\tUserInfo{11:工作 a:b:1030} running
+\tUserInfo{12:running late:1010}
+""")
+expectEqual(profileUsers.map(\.isProfile), [false, true, true], "profiles told apart by their flags")
+expectEqual(profileUsers.map(\.name), ["Owner", "工作 a:b", "running late"], "names keep spaces, CJK and colons")
+expectEqual(profileUsers.map(\.isRunning), [true, true, false], "a name containing 'running' is not a running user")
+
+expectEqual(Shell.quoted("My Work"), "'My Work'", "quoted keeps a spaced name whole")
+expectEqual(Shell.quoted("it's; reboot"), "'it'\\''s; reboot'", "quoted neutralises quotes and separators")
+
+// MARK: home grid
+
+let homeUsers = [EmulatorManager.AndroidUser(userId: 0, name: "Owner", isRunning: true),
+                 EmulatorManager.AndroidUser(userId: 11, name: "Work", isRunning: true, isProfile: true),
+                 EmulatorManager.AndroidUser(userId: 12, name: "Other", isRunning: false)]
+let homePkgs = [0: ["app.a", "app.b"], 11: ["app.a"], 12: ["app.c"]]
+expectEqual(homeApps(users: homeUsers, currentUserId: 0) { homePkgs[$0] ?? [] },
+            [HomeApp(packageName: "app.a", userId: 0), HomeApp(packageName: "app.b", userId: 0),
+             HomeApp(packageName: "app.a", userId: 11, profileName: "Work")],
+            "home shows the owner's apps and the profile's copies, not a full user's")
+expectEqual(homeApps(users: homeUsers, currentUserId: 12) { homePkgs[$0] ?? [] },
+            [HomeApp(packageName: "app.c", userId: 12)], "a switched-to user sees only their own apps")
+expectEqual(Set(homeApps(users: homeUsers, currentUserId: 0) { homePkgs[$0] ?? [] }.map(\.id)).count, 3,
+            "two copies of one app are two tiles")
 
 // MARK: pm create-user
 
@@ -116,6 +146,9 @@ expectEqual(AndrossParse.lsFileSize(from: "ls: /x: No such file or directory"), 
 expectEqual(AndrossParse.focusedPackage(from: "  mCurrentFocus=Window{1fafa71 u0 com.google.android.dialer/com.google.android.dialer.extensions.GoogleDialtactsActivity}"),
             "com.google.android.dialer", "focusedPackage parses dialer")
 expectEqual(AndrossParse.focusedPackage(from: "mCurrentFocus=null"), nil, "focusedPackage nil on null focus")
+expectEqual(AndrossParse.focusedUserId(from: "  mCurrentFocus=Window{4edce42 u11 com.example.app/com.example.app.Main}"), 11,
+            "focusedUserId reads whose copy is in front")
+expectEqual(AndrossParse.focusedUserId(from: "mCurrentFocus=null"), nil, "focusedUserId nil on null focus")
 expectEqual(AndrossParse.focusedPackage(from: ""), nil, "focusedPackage nil on empty")
 
 let launcherOutput = """

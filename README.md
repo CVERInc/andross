@@ -24,9 +24,10 @@ and drives Google's official emulator engine directly through
   command-line tools and emulator.
 * **Native acceleration** — the emulator runs on `Hypervisor.framework`,
   mapping straight onto the M-series silicon.
-* **Sandboxes** — built on Android's native multi-user system. Create fully
-  isolated identities inside one virtual phone, clone an app into a new identity
-  with one click, and sign into each separately.
+* **Profiles** — a second identity that runs *alongside* your own, inside one
+  virtual phone: two copies of the same app, each with its own login, data and
+  photos, both running at once. Android allows one such profile per phone; any
+  beyond that are separate users you switch to.
 * **Your choice of base image:**
   * Google Play image — for apps that need Google Mobile Services.
   * AOSP image — 100% open source, no Google services; install Play-store apps
@@ -67,8 +68,10 @@ launch macOS may warn it is unsigned — right-click → Open.
 
 ```bash
 ./scripts/test.sh              # hermetic preflight + release build + unit tests
-./scripts/test.sh integration  # boots a real AVD headless and walks the
-                               # identity lifecycle (needs SDK + an existing AVD)
+ANDROSS_IT_AVD=scratch ./scripts/test.sh integration
+                               # boots that phone headless and walks the identity
+                               # lifecycle — it creates and erases profiles, so
+                               # name a throwaway phone (needs the SDK)
 ./scripts/check-hermetic.sh    # build-prerequisite preflight (run on a new Mac)
 ./scripts/make-icon.sh         # regenerate the app icon (assets/andross.icns)
 ```

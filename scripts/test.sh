@@ -4,7 +4,9 @@
 #   ./scripts/test.sh             # build (release) + unit tests
 #   ./scripts/test.sh integration # additionally boots an AVD headless and
 #                                 # exercises the identity lifecycle for real
-#                                 # (needs SDK + an existing AVD; takes minutes)
+#                                 # (needs the SDK and a throwaway phone you name:
+#                                 #  ANDROSS_IT_AVD=<name>, or ANDROSS_IT_SERIAL=<serial>
+#                                 #  for one already running; takes minutes)
 
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -43,6 +43,13 @@ public enum Shell {
         return env
     }
 
+    /// Quote a value for a *remote* shell. `adb shell a b c` joins its arguments
+    /// with spaces and hands the line to the phone's sh, so anything a person
+    /// typed has to be quoted here or it is split — or run.
+    public static func quoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     public struct Result: Sendable {
         public let status: Int32
         public let stdout: String
