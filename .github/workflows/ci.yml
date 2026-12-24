@@ -15,6 +15,23 @@ jobs:
       - name: Show Swift toolchain
         run: swift --version
 
+      # Nothing else here runs make-icon.swift, so a script that no longer
+      # compiles would go unnoticed. The render is kept as an artifact to compare
+      # with the committed icon; the checkout is put back before the build.
+      - name: Render the app icon
+        run: |
+          ./scripts/make-icon.sh
+          mkdir -p "$RUNNER_TEMP/icon"
+          cp assets/icon-1024.png assets/andross.icns "$RUNNER_TEMP/icon/"
+          git checkout -- assets
+
+      - name: Keep the rendered icon
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-icon
+          path: ${{ runner.temp }}/icon
+          if-no-files-found: error
+
       # Release build + zero-dependency unit tests (Command Line Tools ship no
       # XCTest/Testing, so the suite is a plain executable runner). The
       # `integration` target is intentionally not run here: it boots a real
