@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import AndrossCore
 
@@ -108,6 +109,29 @@ expectEqual(AndrossParse.createdUserId(from: "Success: created user id 10\n"), 1
 expectEqual(AndrossParse.createdUserId(from: "Success: created user id 137"), 137, "createdUserId parses id 137")
 expectEqual(AndrossParse.createdUserId(from: "Error: couldn't create User."), nil, "createdUserId nil on error")
 expectEqual(AndrossParse.createdUserId(from: ""), nil, "createdUserId nil on empty")
+
+// MARK: logo motion
+
+let climb = stride(from: 1.3, through: 240, by: 0.5).map { LogoMotion.starting(after: $0) }
+expect(zip(climb, climb.dropFirst()).allSatisfy { $0.door <= $1.door }, "a starting phone never slides back")
+expect(climb.allSatisfy { $0.door <= LogoMotion.waitingDoor && $0.light == 0 && $0.note == 0 },
+       "a starting phone never reaches the top or lights up, however long it takes")
+expect(climb.last!.door < LogoMotion.fullDoor, "waiting stops short of done")
+let halfway = LogoMotion.starting(after: 10)
+expectEqual(LogoMotion.finishing(from: halfway, after: 0), halfway, "finishing picks up where the climb was")
+expectEqual(LogoMotion.finishing(from: halfway, after: LogoMotion.finishDuration), .lit, "a phone that is up ends lit")
+expectEqual(LogoMotion.failing(from: halfway, after: LogoMotion.failDuration), LogoPose(door: 0, note: 0, light: 0),
+            "a failed boot ends blank and unlit")
+expectEqual(LogoMotion.screenPath(door: 36).boundingBoxOfPath, CGRect(x: -48, y: -30, width: 96, height: 60),
+            "the mark is 16 x 10 units")
+expect(!LogoMotion.screenPath(door: 36).contains(CGPoint(x: 0, y: 10))
+       && LogoMotion.screenPath(door: 0).contains(CGPoint(x: 0, y: 10)), "the phone is a hole, and gone when sunk")
+expectEqual(LogoMotion.notePath(1).boundingBoxOfPath, CGRect(x: -18, y: -24, width: 36, height: 12),
+            "the finished notification is 6 x 2 units")
+expect(stride(from: 0.02, to: 1, by: 0.02).allSatisfy {
+    let box = LogoMotion.notePath($0).boundingBoxOfPath
+    return box.minX >= -18.01 && box.maxX <= 18.01 && box.minY >= -25.01
+}, "the notification never spreads wider than the phone or past the top edge")
 
 // MARK: du
 
