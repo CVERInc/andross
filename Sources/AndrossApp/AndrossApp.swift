@@ -58,12 +58,15 @@ final class AndrossAppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    // The native red traffic light just closes the window (AppKit's default
-    // performClose: behavior) — it does not quit the app on its own. This is
-    // a single-window utility, so closing the only window should still quit
-    // (and therefore still run applicationShouldTerminate above).
+    // Closing the window puts it away; the phone stays on and keeps notifying.
+    // Only Quit turns it off (applicationShouldTerminate above).
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        AppModel.shared.showWindow()
+        return false
     }
 }
 
@@ -100,6 +103,14 @@ struct AndrossApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
+        .commands {
+            // One window, one phone: no New Window, and Close puts it away.
+            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .saveItem) {
+                Button("Close Window") { AppModel.shared.hideWindow() }
+                    .keyboardShortcut("w")
+            }
+        }
     }
 }
 
@@ -249,6 +260,53 @@ final class AppModel: ObservableObject {
             guard activeApp != .screen else { return }
             if islandExpanded { islandExpanded = false }
             screenIsForApp = false
+            if oldValue == .screen { leavePhone() }
+        }
+    }
+
+    /// Nobody is looking at the phone any more, so take it to its home screen.
+    /// An app left in front believes it is being read, and stays silent.
+    private func leavePhone() {
+        guard headlessBoot, let serial = activeSerial else { return }
+        Task.detached(priority: .userInitiated) {
+            _ = EmulatorManager.shared.inputKey(serial: serial, key: .home)
+        }
+    }
+
+    // MARK: Window
+
+    /// What to put back when the window returns.
+    private enum Visit { case phone, app(HomeApp) }
+    private var interruptedVisit: Visit?
+    private var openedApp: HomeApp?
+
+    func hideWindow() {
+        windowWillDisappear()
+        mainWindow?.orderOut(nil)
+    }
+
+    func showWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        guard let window = mainWindow else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        windowDidReturn()
+    }
+
+    /// Streaming to a window nobody can see is only heat.
+    func windowWillDisappear() {
+        guard activeApp == .screen else { return }
+        interruptedVisit = screenIsForApp ? openedApp.map(Visit.app) ?? .phone : .phone
+        activeApp = nil
+    }
+
+    func windowDidReturn() {
+        guard let visit = interruptedVisit else { return }
+        interruptedVisit = nil
+        guard activeSerial != nil, activeApp == nil else { return }
+        switch visit {
+        case .phone: openScreen()
+        case .app(let app): launchApp(app)
         }
     }
 
@@ -719,6 +777,7 @@ final class AppModel: ObservableObject {
             activeApp = .devices
             return
         }
+        openedApp = app
         let appName = AppCatalog.displayName(for: app.packageName)
         bootPhone(name, caption: "Opening \(appName)…", work: { serial in
             EmulatorManager.shared.launchUntilForeground(
@@ -897,6 +956,8 @@ final class AppModel: ObservableObject {
 
     func launchApp(_ app: HomeApp) {
         guard let serial = activeSerial else { return }
+        openedApp = app
+        interruptedVisit = nil
         let name = AppCatalog.displayName(for: app.packageName)
         log("Opening \(name) on \(activeDisplayName)…")
         Task.detached(priority: .userInitiated) {
@@ -1404,8 +1465,16 @@ private struct ChipBarView: View {
     /// SwiftUI tree, the NSView swallowed every click before the island saw it.
     private var onScreen: Bool { model.activeApp == .screen }
 
+    private var title: String {
+        switch model.activeApp {
+        case .devices: return "Phones"
+        case .settings: return "Settings"
+        case .screen, nil: return "andross"
+        }
+    }
+
     var body: some View {
-        Island(alwaysExpanded: !onScreen) {
+        Island(alwaysExpanded: !onScreen, title: title) {
             if onScreen {
                 phoneControls
             } else if model.activeSerial != nil {
@@ -1674,8 +1743,18 @@ class ConfiguratorNSView: NSView {
             window.setFrame(newFrame, display: true, animate: false)
             DispatchQueue.main.async { [weak self] in
                 self?.isProgrammaticMove = false
+                self?.fitContent()
             }
         }
+    }
+
+    /// SwiftUI resizes this window too, in the same turn. When both do, the
+    /// content view's autoresizing applies the change twice and it ends up
+    /// narrower than the window, off centre, with bare glass beside it.
+    private func fitContent() {
+        guard let content = window?.contentView, let frameView = content.superview,
+              content.frame != frameView.bounds else { return }
+        content.frame = frameView.bounds
     }
     
     override func viewDidMoveToWindow() {
@@ -1717,6 +1796,10 @@ class ConfiguratorNSView: NSView {
             name: NSWindow.didResizeNotification,
             object: window
         )
+        for (name, action) in [(NSWindow.willMiniaturizeNotification, #selector(handleWindowWillMiniaturize)),
+                               (NSWindow.didDeminiaturizeNotification, #selector(handleWindowDidDeminiaturize))] {
+            NotificationCenter.default.addObserver(self, selector: action, name: name, object: window)
+        }
         
         // Ensure positioning and size are updated immediately when the window is available
         updateWindowSize(width: targetWidth, height: targetHeight)
@@ -1838,6 +1921,14 @@ class ConfiguratorNSView: NSView {
         saveWindowPositionIfNeeded()
     }
     
+    @objc private func handleWindowWillMiniaturize(_ notification: Notification) {
+        AppModel.shared.windowWillDisappear()
+    }
+
+    @objc private func handleWindowDidDeminiaturize(_ notification: Notification) {
+        AppModel.shared.windowDidReturn()
+    }
+
     @objc private func handleWindowDidMove(_ notification: Notification) {
         if let window = self.window {
             self.lastFrame = window.frame
@@ -1961,26 +2052,11 @@ struct ContentView: View {
                 // Desktop Content Area
                 VStack(spacing: 0) {
                     // A band of top chrome that leaves room for the notch pill
-                    // (ChipBarView) riding above it. On the home screen it holds
-                    // nothing — the notch is the wordmark now — and a sub-view
-                    // shows its own title. No divider: the notch is the whole of
-                    // the top edge's identity, and a line under it just fenced
-                    // off empty space. The embedded screen skips the band
-                    // entirely; every point here is a point it would shrink by.
+                    // (ChipBarView) riding above it, and carrying the title. The
+                    // embedded screen skips the band entirely; every point here
+                    // is a point it would shrink by.
                     if model.activeApp != .screen {
-                        HStack {
-                            Spacer()
-                            if let activeApp = model.activeApp {
-                                Text(activeAppTitle(activeApp))
-                                    .font(.headline).bold()
-                                    .foregroundStyle(Color.white)
-                            }
-                            Spacer()
-                        }
-                        .padding(.horizontal, 24)
-                        .padding(.top, 32)
-                        .padding(.bottom, 12)
-                        .background(Color.clear)
+                        Color.clear.frame(height: CustomGlassView.stripHeight)
                     }
 
                     // Main Content Canvas
@@ -2005,29 +2081,14 @@ struct ContentView: View {
                             if model.boot != nil {
                                 EmptyView()
                             } else if model.activeSerial != nil {
-                                // Status chip: which phone / which identity,
-                                // plus the door into the embedded screen.
-                                let identityName = model.identities.first { $0.userId == model.activeIdentityId }?.name ?? "Owner"
-                                Button {
-                                    model.openScreen()
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Text("\(model.activeDisplayName) · \(identityName)")
-                                        Image(systemName: "play.display")
-                                            .font(.system(size: 9))
-                                            .foregroundStyle(Color.androidGreen)
-                                    }
+                                // Which phone this is — and whose apps, once
+                                // there is more than one answer.
+                                Text(model.identities.count > 1
+                                     ? "\(model.activeDisplayName) · \(model.identities.first { $0.userId == model.activeIdentityId }?.name ?? "Owner")"
+                                     : model.activeDisplayName)
                                     .font(.caption2)
                                     .foregroundStyle(Color.slateTextDim)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(Color.white.opacity(0.05))
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .help("Open the phone's screen here")
-                                .accessibilityLabel("Open Screen")
-                                .padding(.top, 8)
+                                    .padding(.top, 12)
                             } else if !model.homeApps.isEmpty {
                                 Text("\(model.targetPhone.map(model.displayName) ?? "Phone") is off — tap an app to start it.")
                                     .font(.caption2)
@@ -2103,10 +2164,6 @@ struct ContentView: View {
                                 }
                             }
                         }
-                        // Clear the island's top strip: the home content starts
-                        // at the window's top edge and the status line otherwise
-                        // reads half-hidden behind the notch bar.
-                        .padding(.top, CustomGlassView.stripHeight)
                         .background(Color.clear)
                     }
                 }
@@ -2301,14 +2358,6 @@ struct ContentView: View {
             ? EmulatorManager.approxSystemImageBytes
             : EmulatorManager.minBootFreeBytes
         return model.freeDiskBytes < required
-    }
-    
-    private func activeAppTitle(_ app: AppModel.ActiveApp) -> String {
-        switch app {
-        case .devices: return "Phones"
-        case .settings: return "Settings"
-        case .screen: return model.activeDeviceName.isEmpty ? "Screen" : model.activeDisplayName
-        }
     }
     
     @ViewBuilder

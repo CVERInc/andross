@@ -162,8 +162,9 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
         let info = response.notification.request.content.userInfo
         guard let packageName = info["package"] as? String, let userId = info["user"] as? Int else { return }
         await MainActor.run {
-            NSApp.activate(ignoringOtherApps: true)
-            if let app = self.app(for: packageName, userId) { AppModel.shared.launchApp(app) }
+            let app = self.app(for: packageName, userId)
+            AppModel.shared.showWindow()
+            if let app { AppModel.shared.launchApp(app) }
         }
     }
 }

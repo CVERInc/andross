@@ -51,6 +51,8 @@ launch macOS may warn it is unsigned — right-click → Open.
 
 * **Home** — shows the apps installed for the current identity; click one to
   open it on the virtual phone. Drop an `.apk` anywhere in the window to install.
+  Closing the window leaves the phone on, so notifications keep coming; click the
+  Dock icon to get it back. Quitting andross (⌘Q) turns the phone off.
 * **Android** (dock) — the phone's own screen; starts the phone if it is off.
 * **Phones** (dock) — create your first virtual phone (it checks for and guides
   you through installing Java and the Android engine), then start it, shut it

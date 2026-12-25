@@ -244,6 +244,8 @@ struct ScreenAppView: View {
                 }
             }
             .padding(embeddedScreenBezel)
+            // The same black as the bar above it, so the two read as one body.
+            .background(Color.black)
 
             // The phone's notch/status bar isn't drawn here. It rides the
             // top-level ChipBarView host (see AndrossApp's configureWindow),
