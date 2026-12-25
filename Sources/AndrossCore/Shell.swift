@@ -73,7 +73,11 @@ public enum Shell {
 
     /// Run a command and capture its output.
     @discardableResult
-    public static func run(_ args: [String], cwd: URL? = nil, stdin: String? = nil) -> Result {
+    ///
+    /// With `timeout`, a command still running after that many seconds is
+    /// ended, and its status says it did not succeed.
+    public static func run(_ args: [String], cwd: URL? = nil, stdin: String? = nil,
+                           timeout: TimeInterval? = nil) -> Result {
         guard let first = args.first else {
             return Result(status: -1, stdout: "", stderr: "empty command")
         }
@@ -114,6 +118,11 @@ public enum Shell {
         if let inPipe, let stdin {
             inPipe.fileHandleForWriting.write(Data(stdin.utf8))
             try? inPipe.fileHandleForWriting.close()
+        }
+        if let timeout {
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                if process.isRunning { process.terminate() }
+            }
         }
         process.waitUntilExit()
         group.wait()
