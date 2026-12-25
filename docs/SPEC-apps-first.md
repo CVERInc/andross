@@ -77,11 +77,16 @@ with no phones and no engine; sizes read from Google's package list.
 | 10 | a second copy | Possible, but found under Phones, and the copy was told apart by 9 pt text under its icon. Home now has a shelf per profile, with a + that offers what the other profiles have; Profiles has its own tile. | done |
 | 11 | a second copy | Profiles showed Android's own word "Owner". The first is "Personal" until named, and any can be renamed. Android lets only a system app rename a profile, so the names live with andross. | done |
 | 12 | nothing lost | "Delete all phones and their data" erased the whole of `~/.android` in place, adb keys included, and not through the Trash. Now it moves the phones to the Trash, names them first, and leaves the folder alone. | done |
-| 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app now says "downloads about 2 GB, uses about 6 GB" and refuses below 8 GB free instead of 3. | done |
+| 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app said "downloads about 2 GB, uses about 6 GB" and refused below 8 GB free. That was still wrong: see 19. | done |
 | 14 | measured | Turning a phone off saves a snapshot that the next start does not need: 2.5 GB on a phone andross made on 2026-12-25 (1.4 GB when first measured). | open |
 | 15 | nothing taken away | All there. The "Size" preset list and the phone's own window are legacy from the emulator-frontend days and now sit under the green light and Advanced. | done |
 | 17 | messages | Which app is in front was read from the first focus line of `dumpsys window`. Once any app on the phone has stopped responding, that output opens with a copy of the screen as it was then, and andross read that moment for good: an app that would not open, or a screen that closed itself. Now only the phone's own screen is asked, as it is. | done |
 | 18 | a second copy | A profile made from outside Android's own screens counts as not set up, so Android ignored the Home key in it, and it had a lock screen that came up at every switch in front of the app asked for. andross now marks its profiles set up and without a lock screen, as the first one is. | done |
+| 19 | measured | A new phone refuses its first start unless the disk has 1.2 times what the phone may hold free: 12 GiB for the 10 it is given, though it then takes about 1.5. A Mac with 10 GB free passed the 8 GB check, downloaded 2 GB and got a phone that would not start. The check is now the unpacked download (2.2 times its size, measured) plus those 12 GiB, the create sheet says both numbers from Google's list ("Downloads 1.99 GB, needs 17.25 GB free to start"), and starting a phone for the first time is checked against the 12 GiB. Seen on the emulator itself: asked for 100 GB it said "need 122880.00 MB". Whether a phone should be given less than 10 is open. | done |
+| 20 | to their app | A Mac with a phone but no Android (one made by another tool, or kept when Android was removed) had no way forward from home: both buttons said to create a phone. Starting such a phone now downloads the Android it names, with the same terms and progress. | done |
+| 21 | nothing lost | Creating a phone wrote over one that was there if the name differed only in capitals, or was made while andross was open, or had its folder moved. Names are now checked against the disk, the way the disk compares them, and creating refuses a name that is taken. | done |
+| 22 | nothing lost | "Remove Android" emptied the three folders wherever Android was, including the folder an earlier version shared with other Android tools. It now acts only on andross's own folder; elsewhere the choice is not offered and the screen says why. The uninstaller also says what could not be removed, where it said "complete" regardless. | done |
+| 23 | to their app | An Android newer than the emulator on the Mac needs a newer emulator; Google's list says which. The list is now read for it and the emulator comes with the download. Bringing the emulator up to date when nothing requires it is not done. | done |
 | 16 | — | Every start forces the phone's DNS to 8.8.8.8, whatever network the Mac is on. It dates from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. Remove only after a start without it is watched resolving names. | open |
 
 ## What each piece must do to be done
@@ -140,8 +145,14 @@ removes only what andross put there, and phones go to the Trash.
    used. Started side by side, a phone made by Google's tool (141 lines of
    settings) and one made by andross (19) had the same hardware once six
    lines were added; without one of them Android hides its navigation bar.
-   Not run: Android 13 and 15, the Android without Google, a full disk, a
-   network that drops by itself (the stop was made by ending andross).
+   A reviewer who had not seen the code then reported eleven defects; 19 to
+   23 are the ones that mattered, and the run was repeated after them (128 s
+   to a phone, 32 s to start it, a phone missing part of its Android fetched
+   it on being started, and the app kept working while the terms were open).
+   Not run: Android 13 and 15, the Android without Google, a disk that is
+   actually short of room, a network that drops by itself (the stop was made
+   by ending andross), a name that clashes, an emulator too old for its
+   Android. Not handled: two copies of andross downloading at once.
 4. One step from the card to the store, with progress in words: 4.
 5. Staying reachable: 8, 9, 14, 16.
 

@@ -12,13 +12,17 @@ public struct AndroidPackage: Sendable, Equatable {
     public let sha1: String
     /// File name of the archive, beside the list it was read from.
     public let file: String
+    /// The oldest `emulator` this package runs on, when the list names one.
+    public let minimumEmulator: [Int]?
 
-    public init(path: String, licenseId: String?, size: Int64, sha1: String, file: String) {
+    public init(path: String, licenseId: String?, size: Int64, sha1: String, file: String,
+                minimumEmulator: [Int]? = nil) {
         self.path = path
         self.licenseId = licenseId
         self.size = size
         self.sha1 = sha1
         self.file = file
+        self.minimumEmulator = minimumEmulator
     }
 
     /// Where it lives under the Android folder: the name, with `/` for `;`.
@@ -38,6 +42,14 @@ public struct AndroidDownloadPlan: Sendable {
 
     public init() {}
     public var totalBytes: Int64 { items.reduce(0) { $0 + $1.package.size } }
+
+    /// Room the download takes once unpacked. Measured 2026-12-25 for
+    /// Android 14 with Google Play: 1.99 GB of archives became 4.4 GB, and
+    /// the largest archive is gone again before the rest would need its room.
+    public var unpackedBytes: Int64 { totalBytes * 22 / 10 }
+
+    /// True when a part of Android that is already here gets replaced.
+    public func replaces(_ path: String) -> Bool { items.contains { $0.package.path == path } }
 }
 
 /// Why a package did not arrive.
@@ -79,8 +91,8 @@ extension AndrossParse {
         var best: (revision: [Int], package: AndroidPackage)?
         for body in groups(#"<remotePackage path="\#(NSRegularExpression.escapedPattern(for: path))"[^>]*>(.*?)</remotePackage>"#, in: xml) {
             guard firstGroup(#"<channelRef ref="([^"]+)""#, in: body) == stable else { continue }
-            let revision = firstGroup(#"<revision>(.*?)</revision>"#, in: body)
-                .map { groups(#">(\d+)<"#, in: $0).compactMap { Int($0) } } ?? []
+            let revision = firstGroup(#"<revision>(.*?)</revision>"#, in: body).map(numbers) ?? []
+            let minimumEmulator = firstGroup(#"<dependency path="emulator">(.*?)</dependency>"#, in: body).map(numbers)
             for archive in groups(#"<archive>(.*?)</archive>"#, in: body) {
                 // An archive that names no computer is for all of them.
                 if let os = firstGroup(#"<host-os>([^<]+)"#, in: archive), os != "macosx" { continue }
@@ -91,7 +103,8 @@ extension AndrossParse {
                       !file.contains("/"), !file.hasPrefix(".") else { continue }
                 let package = AndroidPackage(path: path,
                                              licenseId: firstGroup(#"<uses-license ref="([^"]+)""#, in: body),
-                                             size: size, sha1: sha1, file: file)
+                                             size: size, sha1: sha1, file: file,
+                                             minimumEmulator: minimumEmulator)
                 if best.map({ $0.revision.lexicographicallyPrecedes(revision) }) ?? true {
                     best = (revision, package)
                 }
@@ -109,6 +122,26 @@ extension AndrossParse {
                     .reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
+    }
+
+    /// `37.3.10`, from `<major>37</major><minor>3</minor><micro>10</micro>`.
+    private static func numbers(_ revision: String) -> [Int] {
+        groups(#">(\d+)<"#, in: revision).compactMap { Int($0) }
+    }
+
+    /// The version in a package's own `source.properties`: `Pkg.Revision=37.3.10`.
+    public static func packageRevision(from properties: String) -> [Int]? {
+        firstGroup(#"Pkg\.Revision\s*=\s*([0-9.]+)"#, in: properties)
+            .map { $0.split(separator: ".").compactMap { Int($0) } }
+    }
+
+    /// `system-images/android-34/google_apis_playstore/arm64-v8a`, the line a
+    /// phone's settings name its Android by, as the kind and the level.
+    public static func androidKind(fromSysdir sysdir: String) -> (tag: String, apiLevel: Int)? {
+        let parts = sysdir.split(separator: "/").map(String.init)
+        guard parts.count >= 4, parts[0] == "system-images", parts[1].hasPrefix("android-"),
+              let level = Int(parts[1].dropFirst("android-".count)), parts[3] == "arm64-v8a" else { return nil }
+        return (parts[2], level)
     }
 
     private static func groups(_ pattern: String, in text: String) -> [String] {
@@ -153,7 +186,7 @@ extension AndrossParse {
             "hw.trackBall=no",
             "hw.keyboard=no",
             "hw.keyboard.lid=yes",
-            "disk.dataPartition.size=10G",
+            "disk.dataPartition.size=\(EmulatorManager.dataPartitionGiB)G",
         ]
         // One line, whatever was typed: a line break would start a setting.
         let name = displayName.components(separatedBy: .newlines).joined(separator: " ")
@@ -171,46 +204,95 @@ extension EmulatorManager {
         repository.appendingPathComponent("sys-img/\(tag == "default" ? "android" : tag)/sys-img2-3.xml")
     }
 
-    /// True when making this phone means downloading something first.
-    public func needsDownload(type: SystemType, apiLevel: Int) -> Bool {
-        !emulatorInstalled || !FileManager.default.fileExists(atPath: adbPath)
-            || !installedImageAPILevels(type: type).contains(apiLevel)
+    func imageInstalled(tag: String, apiLevel: Int) -> Bool {
+        FileManager.default.fileExists(
+            atPath: androidHome + "/system-images/android-\(apiLevel)/\(tag)/arm64-v8a/system.img")
     }
 
-    /// Ask Google what is missing for this phone, how big it is, and under
-    /// which terms it comes.
-    public func downloadPlan(type: SystemType, apiLevel: Int) async -> AndroidPlanResult {
-        var plan = AndroidDownloadPlan()
-        var licenses: [String] = []
+    /// True when this kind of Android cannot run yet without a download.
+    public func needsDownload(tag: String, apiLevel: Int) -> Bool {
+        !emulatorInstalled || !FileManager.default.fileExists(atPath: adbPath)
+            || !imageInstalled(tag: tag, apiLevel: apiLevel)
+    }
 
-        func add(_ path: String, from list: URL, xml: String) -> Bool {
-            guard let package = AndrossParse.androidPackage(named: path, in: xml) else { return false }
+    public func needsDownload(type: SystemType, apiLevel: Int) -> Bool {
+        needsDownload(tag: type.tag, apiLevel: apiLevel)
+    }
+
+    /// The version of the `emulator` that is here.
+    func installedEmulatorRevision() -> [Int]? {
+        (try? String(contentsOfFile: androidHome + "/emulator/source.properties", encoding: .utf8))
+            .flatMap(AndrossParse.packageRevision(from:))
+    }
+
+    public func downloadPlan(type: SystemType, apiLevel: Int) async -> AndroidPlanResult {
+        await downloadPlan(tag: type.tag, apiLevel: apiLevel)
+    }
+
+    /// Ask Google what is missing for this kind of Android, how big it is,
+    /// and under which terms it comes.
+    public func downloadPlan(tag: String, apiLevel: Int) async -> AndroidPlanResult {
+        var plan = AndroidDownloadPlan()
+
+        // Nothing is planned whose terms cannot be shown.
+        func add(_ path: String, from list: URL, xml: String) -> AndroidPackage? {
+            guard let package = AndrossParse.androidPackage(named: path, in: xml),
+                  let id = package.licenseId,
+                  let text = AndrossParse.androidLicense(id: id, in: xml) else { return nil }
             plan.items.append(.init(package: package,
                                     url: list.deletingLastPathComponent().appendingPathComponent(package.file)))
-            if let id = package.licenseId, let text = AndrossParse.androidLicense(id: id, in: xml),
-               !licenses.contains(text) {
-                licenses.append(text)
-            }
-            return true
+            if !plan.licenses.contains(text) { plan.licenses.append(text) }
+            return package
         }
 
-        let fm = FileManager.default
-        let needsEmulator = !emulatorInstalled
-        let needsTools = !fm.fileExists(atPath: adbPath)
+        var needsEmulator = !emulatorInstalled
+        var image: (list: URL, xml: String, path: String)?
+        if !imageInstalled(tag: tag, apiLevel: apiLevel) {
+            let list = Self.imageList(tag: tag)
+            guard let xml = await Self.text(at: list) else { return .unreachable }
+            let path = "system-images;android-\(apiLevel);\(tag);arm64-v8a"
+            guard let package = AndrossParse.androidPackage(named: path, in: xml) else { return .notOffered(path) }
+            // An Android newer than the emulator that is here brings a newer one with it.
+            if let minimum = package.minimumEmulator, let have = installedEmulatorRevision(),
+               have.lexicographicallyPrecedes(minimum) {
+                needsEmulator = true
+            }
+            image = (list, xml, path)
+        }
+        let needsTools = !FileManager.default.fileExists(atPath: adbPath)
         if needsEmulator || needsTools {
             let list = Self.repository.appendingPathComponent("repository2-3.xml")
             guard let xml = await Self.text(at: list) else { return .unreachable }
-            if needsEmulator, !add("emulator", from: list, xml: xml) { return .notOffered("emulator") }
-            if needsTools, !add("platform-tools", from: list, xml: xml) { return .notOffered("platform-tools") }
+            if needsEmulator, add("emulator", from: list, xml: xml) == nil { return .notOffered("emulator") }
+            if needsTools, add("platform-tools", from: list, xml: xml) == nil { return .notOffered("platform-tools") }
         }
-        if !installedImageAPILevels(type: type).contains(apiLevel) {
-            let list = Self.imageList(tag: type.tag)
-            guard let xml = await Self.text(at: list) else { return .unreachable }
-            let image = type.sdkImage(apiLevel: apiLevel)
-            if !add(image, from: list, xml: xml) { return .notOffered(image) }
-        }
-        plan.licenses = licenses
+        if let image, add(image.path, from: image.list, xml: image.xml) == nil { return .notOffered(image.path) }
         return .plan(plan)
+    }
+
+    /// Download what the plan lists and put it in place. Returns why a part
+    /// did not arrive, or nil when all of it is there.
+    public func download(_ plan: AndroidDownloadPlan,
+                         onDownload: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void,
+                         onProgress: @escaping @Sendable (String, Bool) -> Void) async -> AndroidInstallFailure? {
+        let total = plan.totalBytes
+        var before: Int64 = 0
+        for item in plan.items {
+            let done = before
+            let meter = DownloadMeter()
+            let failure = await install(item, onBytes: { bytes in
+                if meter.shouldSay(done + bytes) { onDownload(done + bytes, total) }
+            }, onUnpack: {
+                onProgress("Unpacking Android…", false)
+            })
+            if let failure {
+                onProgress(failure.sentence, false)
+                return failure
+            }
+            before += item.package.size
+        }
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: androidHome).appendingPathComponent(".incoming"))
+        return nil
     }
 
     private static func text(at url: URL) async -> String? {
@@ -279,11 +361,16 @@ extension EmulatorManager {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Take away what andross downloaded: the three folders, wherever the
-    /// Android folder is, and the folder itself when it is andross's own and
-    /// nothing else is left in it.
+    /// True when Android is in the folder andross made for it. The place an
+    /// earlier version used is one other tools keep Android in too.
+    public var androidIsOwn: Bool { androidHome == Self.ownAndroidHome }
+
+    /// Take away the Android andross downloaded, and its folder when nothing
+    /// else is left in it. Only in andross's own folder: elsewhere there is
+    /// no telling what is whose.
     @discardableResult
     public func removeAndroid() -> Bool {
+        guard androidIsOwn else { return false }
         // Its helper keeps running from a file that is about to go.
         if FileManager.default.fileExists(atPath: adbPath) { Shell.run([adbPath, "kill-server"]) }
         let fm = FileManager.default
@@ -294,13 +381,11 @@ extension EmulatorManager {
             guard fm.fileExists(atPath: url.path) else { continue }
             do { try fm.removeItem(at: url) } catch { ok = false }
         }
-        if androidHome == Self.ownAndroidHome {
-            // The folder and the one made to hold it, each only when empty.
-            for folder in [home, home.deletingLastPathComponent()] {
-                guard let left = try? fm.contentsOfDirectory(atPath: folder.path),
-                      left.filter({ $0 != ".DS_Store" }).isEmpty else { break }
-                try? fm.removeItem(at: folder)
-            }
+        // The folder and the one made to hold it, each only when empty.
+        for folder in [home, home.deletingLastPathComponent()] {
+            guard let left = try? fm.contentsOfDirectory(atPath: folder.path),
+                  left.filter({ $0 != ".DS_Store" }).isEmpty else { break }
+            try? fm.removeItem(at: folder)
         }
         return ok
     }
@@ -383,5 +468,19 @@ private final class ResumableDownload: NSObject, URLSessionDataDelegate, @unchec
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         continuation?.resume(returning: error == nil && accepted)
         continuation = nil
+    }
+}
+
+/// Says when a download has moved far enough to be worth another line.
+private final class DownloadMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: Int64 = -1
+
+    func shouldSay(_ bytes: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard last < 0 || bytes - last >= 5_000_000 else { return false }
+        last = bytes
+        return true
     }
 }

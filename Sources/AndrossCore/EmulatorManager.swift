@@ -16,8 +16,11 @@ public final class EmulatorManager: Sendable {
     private init() {
         let fm = FileManager.default
         let own = Self.ownAndroidHome, earlier = Self.earlierAndroidHome
+        // Only when it can be added to: another version of Android would
+        // have to go there.
         androidHome = !fm.fileExists(atPath: own + "/emulator/emulator")
-            && fm.fileExists(atPath: earlier + "/emulator/emulator") ? earlier : own
+            && fm.fileExists(atPath: earlier + "/emulator/emulator")
+            && fm.isWritableFile(atPath: earlier) ? earlier : own
     }
 
     /// Where phones are kept. Android's own place for them, shared with
@@ -249,38 +252,30 @@ public final class EmulatorManager: Sendable {
     public static let supportedAPILevels = [35, 34, 33]
     public static let defaultAPILevel = 34
 
-    /// Download what the plan lists, then make the phone.
-    ///
-    /// The plan comes from `downloadPlan`, and the person has agreed to the
-    /// terms in it before this is called.
+    /// True when a phone already goes by this id, counting the way the disk
+    /// does: "Work" and "work" are one folder, and a phone whose folder was
+    /// moved elsewhere still holds its name.
+    public func phoneNameTaken(_ id: String) -> Bool {
+        let taken = ["\(id).avd", "\(id).ini"].map { $0.lowercased() }
+        return ((try? FileManager.default.contentsOfDirectory(atPath: phonesFolder.path)) ?? [])
+            .contains { taken.contains($0.lowercased()) }
+    }
+
+    /// Make a phone on an Android that is already here (see `download`).
     public func createAVD(
         name: String,
         displayName: String,
         type: SystemType,
         profile: DeviceProfile,
         apiLevel: Int = EmulatorManager.defaultAPILevel,
-        plan: AndroidDownloadPlan = AndroidDownloadPlan(),
-        onDownload: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void = { _, _ in },
         onProgress: @escaping @Sendable (String, Bool) -> Void
     ) async -> Bool {
-        let total = plan.totalBytes
-        var before: Int64 = 0
-        for item in plan.items {
-            let done = before
-            let meter = DownloadMeter()
-            let failure = await install(item, onBytes: { bytes in
-                if meter.shouldSay(done + bytes) { onDownload(done + bytes, total) }
-            }, onUnpack: {
-                onProgress("Unpacking Android…", false)
-            })
-            if let failure {
-                onProgress(failure.sentence, false)
-                return false
-            }
-            before += item.package.size
+        // Never onto a phone that is there: its apps and logins would sit
+        // under settings that are not theirs.
+        guard !phoneNameTaken(name) else {
+            onProgress("A phone with that name is already there.", false)
+            return false
         }
-        try? FileManager.default.removeItem(at: URL(fileURLWithPath: androidHome).appendingPathComponent(".incoming"))
-
         onProgress("Setting up the phone…", false)
         let folder = phonesFolder.appendingPathComponent("\(name).avd")
         let settings = AndrossParse.phoneSettings(displayName: displayName, apiLevel: apiLevel, tag: type.tag,
@@ -548,11 +543,21 @@ public final class EmulatorManager: Sendable {
     /// surface to catch the narrow margin above it.
     public static let minBootFreeBytes: Int64 = 2 * 1024 * 1024 * 1024
 
-    /// Free space a first download needs, for the create-time gate.
-    /// Measured 2026-12-25 for Android 14 with Google Play: 4.3 GB once
-    /// unpacked, the largest archive (1.55 GB) still on disk while it unpacks,
-    /// and 1.4 GB for the phone itself. 7.3 GB, rounded up.
-    public static let approxSystemImageBytes: Int64 = 8 * 1024 * 1024 * 1024
+    /// How much a phone may hold, in GiB. The same as Google's tool gives.
+    public static let dataPartitionGiB = 10
+
+    /// Free space a phone needs the first time it starts. The emulator
+    /// refuses with less than 1.2 times what the phone may hold, though a
+    /// new phone then takes about 1.5 GB of it. Seen 2026-12-25: asked for
+    /// 100 GB it said "need 122880.00 MB".
+    public static let firstStartFreeBytes = Int64(dataPartitionGiB) * 1024 * 1024 * 1024 * 12 / 10
+
+    /// Free space starting this phone takes: a great deal the first time,
+    /// little once its storage exists.
+    public func freeBytesNeeded(toStart name: String) -> Int64 {
+        let storage = phonesFolder.appendingPathComponent("\(name).avd/userdata-qemu.img")
+        return FileManager.default.fileExists(atPath: storage.path) ? Self.minBootFreeBytes : Self.firstStartFreeBytes
+    }
 
     /// API levels whose system image (for the given system type) is already on
     /// disk, so creating that phone won't trigger a multi-GB download. Reads the
@@ -733,16 +738,3 @@ public enum ProcessRegistry {
     }
 }
 
-/// Says when a download has moved far enough to be worth another line.
-private final class DownloadMeter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var last: Int64 = -1
-
-    func shouldSay(_ bytes: Int64) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard last < 0 || bytes - last >= 5_000_000 else { return false }
-        last = bytes
-        return true
-    }
-}

@@ -124,6 +124,25 @@ expectEqual(AndrossParse.androidLicense(id: "android-sdk-license", in: packageLi
             "Terms & Conditions\n1.1 The \"SDK\" is <licensed> to you.", "the terms are read as written")
 expectEqual(AndrossParse.androidLicense(id: "nobody", in: packageList), nil, "terms the list does not hold are not made up")
 
+let dependentList = packageList.replacingOccurrences(
+    of: "<uses-license ref=\"android-sdk-arm-dbt-license\"/>",
+    with: "<uses-license ref=\"android-sdk-arm-dbt-license\"/><dependencies><dependency path=\"emulator\"><min-revision><major>34</major><minor>2</minor><micro>16</micro></min-revision></dependency></dependencies>")
+expectEqual(AndrossParse.androidPackage(named: "system-images;android-34;google_apis_playstore;arm64-v8a", in: dependentList)?.minimumEmulator ?? [],
+            [34, 2, 16], "the oldest emulator an Android runs on is read")
+expectEqual(imagePackage?.minimumEmulator ?? [-1], [-1], "and is not made up when the list names none")
+expectEqual(AndrossParse.packageRevision(from: "Pkg.UserSrc=false\nPkg.Revision=37.3.10\nPkg.Path=emulator\n") ?? [], [37, 3, 10],
+            "the version of what is installed is read from its own file")
+expect([33, 9, 9].lexicographicallyPrecedes([34, 2, 16]) && ![37, 3, 10].lexicographicallyPrecedes([34, 2, 16]),
+       "an older emulator is told from a newer one part by part")
+let kind = AndrossParse.androidKind(fromSysdir: "system-images/android-34/google_apis_playstore/arm64-v8a")
+expectEqual(kind?.tag, "google_apis_playstore", "a phone's Android is named by its kind")
+expectEqual(kind?.apiLevel, 34, "and its level")
+expectEqual(AndrossParse.androidKind(fromSysdir: "system-images/android-34/default/x86_64")?.tag, nil,
+            "an Android for another kind of computer is not one andross can fetch")
+expectEqual(EmulatorManager.firstStartFreeBytes, 12_884_901_888, "a first start needs 1.2 times what the phone may hold: 12 GiB for 10")
+var plan = AndroidDownloadPlan()
+expectEqual(plan.unpackedBytes, 0, "nothing to download takes no room")
+
 // MARK: a new phone's settings
 
 let settings = AndrossParse.phoneSettings(displayName: "Work\nhw.ramSize=1", apiLevel: 34, tag: "google_apis_playstore",
