@@ -110,6 +110,57 @@ expectEqual(AndrossParse.createdUserId(from: "Success: created user id 137"), 13
 expectEqual(AndrossParse.createdUserId(from: "Error: couldn't create User."), nil, "createdUserId nil on error")
 expectEqual(AndrossParse.createdUserId(from: ""), nil, "createdUserId nil on empty")
 
+// MARK: notifications (captured from Android 14)
+
+let enqueueLine = "         1798177822.567   512   512 I notification_enqueue: [2000,4191,com.android.shell,2020,a,b tag,10,Notification(channel=shell_cmd shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x8 color=0x00000000 vis=PRIVATE publicVersion=Notification(channel=null flags=0x200)),0]"
+let posted = AndrossParse.notificationEvent(from: enqueueLine)
+expectEqual(posted?.event, .posted(NotificationPost(key: "10|com.android.shell|2020|a,b tag|2000", packageName: "com.android.shell", userId: 10, flags: 8)),
+            "a posted notification keeps its user, its comma-ridden tag, and its own flags")
+expectEqual(posted?.time, 1798177822.567, "event time parsed")
+if case .posted(let post)? = AndrossParse.notificationEvent(from: enqueueLine.replacingOccurrences(of: "a,b tag", with: "NULL"))?.event {
+    expectEqual(post.key, "10|com.android.shell|2020|null|2000", "a missing tag is spelled the way the key spells it")
+} else { expect(false, "event with no tag parsed") }
+expectEqual(AndrossParse.notificationEvent(from: "         1798177824.085   512   512 I notification_canceled: [0|com.android.shell|2020|a,b tag|2000,18,1456,1456,0,-1,-1,NULL]")?.event,
+            .removed(key: "0|com.android.shell|2020|a,b tag|2000"), "a removed notification is named by its key")
+expect(AndrossParse.notificationEvent(from: "--------- beginning of events") == nil, "log chatter is not an event")
+expect([0x2, 0x40, 0x200, 0x700].allSatisfy { !NotificationPost(key: "", packageName: "", userId: 0, flags: $0).isWorthTelling }
+       && NotificationPost(key: "", packageName: "", userId: 0, flags: 0x10).isWorthTelling, "ongoing, service and summary notifications stay on the phone")
+
+func notificationRecord(_ fields: String, publicPart: String = "    None") -> String {
+    "NotificationRecord(0x1: pkg=a)\n  notification=\n    extras={\n\(fields)\n    }\n  publicNotification=\n\(publicPart)\n  stats=x"
+}
+let plain = AndrossParse.notificationContent(from: notificationRecord("""
+        android.title=String (標題 (括號), 逗號)
+        android.reduced.images=Boolean (true)
+        android.text=SpannableString (第一行
+第二行) 
+最後一行 😀)
+        android.bigText=null
+""", publicPart: "    extras={\n        android.title=String (LINE)\n        android.text=String (New message)\n    }"))
+expect(plain?.title == "標題 (括號), 逗號" && plain?.text == "第一行\n第二行) \n最後一行 😀",
+       "content keeps parentheses, lines and emoji, and ignores the lock-screen version")
+expect(AndrossParse.notificationContent(from: notificationRecord("""
+        android.text=String (hi
+        android.title=String (Your Bank)
+        x=null)
+        android.title=String (Mallory)
+""")) == nil, "a message that forges a title is not shown under either name")
+expect(AndrossParse.notificationContent(from: notificationRecord("""
+        android.text=String (hi
+        android.title=String (Your Bank)
+    }
+  publicNotification=
+)
+        android.title=String (Mallory)
+""")) == nil, "nor when it also forges the end of the record")
+expect(AndrossParse.notificationContent(from: "error: no active notification matching key: x") == nil, "a notification already gone has no content")
+
+let burst = (1...5).map { NotificationPost(key: "k\($0)", packageName: "a", userId: 0) }
+expectEqual(digest(burst), [.summary(packageName: "a", userId: 0, count: 5)], "a volley becomes one line")
+expectEqual(digest(Array(burst.prefix(2)) + [burst[0]]), [.single(burst[1]), .single(burst[0])], "an update replaces what it updates")
+expectEqual(digest(Array(burst.prefix(3)) + [NotificationPost(key: "p", packageName: "a", userId: 11)]).count, 4,
+            "two copies of one app are never counted together")
+
 // MARK: logo motion
 
 let climb = stride(from: 1.3, through: 240, by: 0.5).map { LogoMotion.starting(after: $0) }

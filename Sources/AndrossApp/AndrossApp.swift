@@ -151,7 +151,19 @@ final class AppModel: ObservableObject {
     @Published var identities: [EmulatorManager.AndroidUser] = []
     @Published var activeIdentityId: Int = 0
     @Published var activeDeviceName = ""
-    @Published var activeSerial: String? = nil
+    @Published var activeSerial: String? = nil {
+        didSet { followNotifications() }
+    }
+    /// Show the phone's notifications as the Mac's own.
+    @Published var macNotifications = UserDefaults.standard.object(forKey: "macNotifications") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(macNotifications, forKey: "macNotifications")
+            followNotifications()
+        }
+    }
+    private func followNotifications() {
+        NotificationRelay.shared.follow(macNotifications ? activeSerial : nil)
+    }
     @Published var ownerPackages: [String] = []
     @Published var activeApps: [HomeApp] = []
     @Published var runningAVDNames: Set<String> = []
@@ -2821,6 +2833,12 @@ struct SettingsAppView: View {
                 prefToggle("Remember window position",
                            "Reopen where you last left the window on screen.",
                            $model.rememberWindowPosition)
+            }
+
+            SettingsCard(title: "Notifications") {
+                prefToggle("Show Android notifications on this Mac",
+                           "For the apps on your home screen, while the phone is on.",
+                           $model.macNotifications)
             }
 
             SettingsCard(title: "Power") {

@@ -9,9 +9,13 @@ import Foundation
 // h264 scrcpy-style encoder could cut bandwidth without changing this API.
 
 extension EmulatorManager {
+    /// Each display has its own mCurrentFocus line, and one without a window says
+    /// `null` — often the first. Only a line naming a window is an answer.
+    private static let focusQuery = "dumpsys window | grep -m1 mCurrentFocus=Window"
+
     /// Package of the window currently focused on the device.
     public func foregroundPackage(serial: String) -> String? {
-        let result = adb(serial, ["shell", "dumpsys window | grep -m1 mCurrentFocus"])
+        let result = adb(serial, ["shell", Self.focusQuery])
         guard result.ok else { return nil }
         return AndrossParse.focusedPackage(from: result.stdout)
     }
@@ -19,7 +23,7 @@ extension EmulatorManager {
     /// Whether `packageName` is focused — and, when `userId` is given, whether
     /// it is that user's copy.
     public func isForeground(serial: String, packageName: String, userId: Int?) -> Bool {
-        let result = adb(serial, ["shell", "dumpsys window | grep -m1 mCurrentFocus"])
+        let result = adb(serial, ["shell", Self.focusQuery])
         guard result.ok, AndrossParse.focusedPackage(from: result.stdout) == packageName else { return false }
         return userId == nil || AndrossParse.focusedUserId(from: result.stdout) == userId
     }

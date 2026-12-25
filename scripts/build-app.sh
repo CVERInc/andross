@@ -75,6 +75,11 @@ PLIST
 chmod +x "$DEST/Contents/MacOS/AndrossApp"
 xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
 
+# The linker's signature covers the binary alone. macOS only lets an app post
+# notifications when the bundle as a whole is sealed; ad-hoc is enough.
+codesign --force --sign - "$DEST"
+codesign --verify --strict "$DEST"
+
 # Ask the installed binary, from its install path, whether it can find and trust its own
 # scrcpy-server — the same lookup and the same checksum the embedded screen performs.
 #
