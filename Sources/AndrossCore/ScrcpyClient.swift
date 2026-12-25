@@ -442,12 +442,12 @@ public final class ScrcpyClient: @unchecked Sendable {
         ].compactMap { $0 }
     }
 
-    static func bundledServerURL() -> URL? {
-        for base in serverSearchBases() {
-            let jar = base.appendingPathComponent(serverName)
-            if FileManager.default.fileExists(atPath: jar.path) { return jar }
-        }
-        return nil
+    static func bundledServerURL() -> URL? { resourceURL(serverName) }
+
+    static func resourceURL(_ name: String) -> URL? {
+        serverSearchBases()
+            .map { $0.appendingPathComponent(name) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// `andross --verify-resources` — answers, from wherever the binary is installed, whether the
@@ -469,6 +469,10 @@ public final class ScrcpyClient: @unchecked Sendable {
         }
         guard verifyBundledServerChecksum() else {
             FileHandle.standardError.write(Data("✗ scrcpy-server found at \(url.path) but its checksum does not match.\n".utf8))
+            return 1
+        }
+        guard resourceURL(EmulatorManager.appIconsHelper) != nil else {
+            FileHandle.standardError.write(Data("✗ andross cannot find \(EmulatorManager.appIconsHelper).\n".utf8))
             return 1
         }
         print("✓ scrcpy-server: \(url.path)")

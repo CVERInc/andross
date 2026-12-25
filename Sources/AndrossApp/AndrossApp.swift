@@ -364,6 +364,7 @@ final class AppModel: ObservableObject {
 
     init() {
         loadPersistedLogs()
+        loadSavedIcons()
         refreshAVDs()
         checkDependencies()
         refreshStorageStats()
@@ -607,6 +608,12 @@ final class AppModel: ObservableObject {
                 self.activeIdentityId = currentId
                 self.ownerPackages = packages
                 self.activeApps = apps
+                if let serial {
+                    self.readIcons(of: apps.map(\.packageName), serial: serial)
+                } else {
+                    self.iconsAsked = []
+                    self.iconMisses = 0
+                }
                 self.activeDeviceName = running.first?.avdName ?? ""
                 self.runningAVDNames = Set(running.map { $0.avdName })
                 if serial != nil, !users.isEmpty {
@@ -924,8 +931,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Settings: keep the phone inside andross or give it a window of its own.
+    /// The emulator takes this only at start, so a running phone has to restart,
+    /// and that is asked first.
+    func setPhoneInside(_ inside: Bool) {
+        guard inside != headlessBoot, boot == nil else { return }
+        if activeSerial != nil {
+            let alert = NSAlert()
+            alert.messageText = "Restart the phone?"
+            alert.informativeText = "\(activeDisplayName) has to restart to \(inside ? "move inside andross" : "open in its own window"). It keeps its apps and data, but shows no notifications until it is back."
+            alert.addButton(withTitle: "Restart")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        toggleHeadedHeadless()
+    }
+
     /// Toggle headed/headless mode and reboot the phone if running.
-    func toggleHeadedHeadless() {
+    private func toggleHeadedHeadless() {
         guard boot == nil else { return }
         guard let name = targetPhone else { return }
         let serial = activeSerial
@@ -951,6 +974,47 @@ final class AppModel: ObservableObject {
             }
         } else {
             log("Phones will open \(targetHeadless ? "inside andross" : "in their own window").")
+        }
+    }
+
+    // MARK: App icons
+
+    /// Package → the app's own icon. Kept on disk, so the home screen looks the
+    /// same while the phone is off.
+    @Published private var appIcons: [String: NSImage] = [:]
+    private var iconsAsked: Set<String> = []
+    private var iconMisses = 0
+    private static let iconFolder = URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent(".andross_tmp/icons", isDirectory: true)
+
+    func icon(for packageName: String) -> NSImage? { appIcons[packageName] }
+
+    private func loadSavedIcons() {
+        for package in Set(cachedApps.map(\.packageName)) where AndrossParse.isPackageName(package) {
+            appIcons[package] = NSImage(contentsOf: Self.iconFolder.appendingPathComponent(package + ".png"))
+        }
+    }
+
+    /// Once per phone start, and again when an app is added: an update may bring
+    /// a new icon, but not every six seconds.
+    private func readIcons(of packages: [String], serial: String) {
+        let wanted = Set(packages)
+        guard !wanted.isSubset(of: iconsAsked), iconMisses < 3 else { return }
+        iconsAsked = wanted
+        Task.detached(priority: .utility) {
+            let icons = EmulatorManager.shared.appIcons(serial: serial, packages: packages)
+            let folder = await Self.iconFolder
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (package, png) in icons {
+                try? png.write(to: folder.appendingPathComponent(package + ".png"), options: .atomic)
+            }
+            await MainActor.run {
+                if icons.isEmpty {
+                    self.iconsAsked = []
+                    self.iconMisses += 1
+                }
+                for (package, png) in icons { self.appIcons[package] = NSImage(data: png) }
+            }
         }
     }
 
@@ -1506,7 +1570,7 @@ private struct ChipBarView: View {
         .accessibilityLabel("Turn the phone on")
     }
 
-    /// Home: open/close the embedded screen, pop the phone window in/out.
+    /// Home: open/close the embedded screen.
     private var homeControls: some View {
         HStack(spacing: 8) {
             Button {
@@ -1522,20 +1586,11 @@ private struct ChipBarView: View {
             }
             .buttonStyle(.plain)
             .help(model.activeApp == .screen ? "Close Screen View" : "Open Screen View")
-
-            Button { model.toggleHeadedHeadless() } label: {
-                Image(systemName: model.headlessBoot ? "arrow.up.right.square" : "arrow.down.left.square")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .frame(width: 20, height: 20)
-            }
-            .buttonStyle(.plain)
-            .help(model.headlessBoot ? "Pop Out Phone Window" : "Embed Phone Window")
         }
     }
 
-    /// Phone: the ring/silent switch (gain-based mute), Back, Exit, and the
-    /// pop-out toggle. Home and Recents stay off — the shell *is* the launcher,
+    /// Phone: the ring/silent switch (gain-based mute), Back and Exit.
+    /// Home and Recents stay off — the shell *is* the launcher,
     /// so leaving the screen is the ✕, and the phone's own home bar still swipes.
     private var phoneControls: some View {
         HStack(spacing: 8) {
@@ -1560,16 +1615,6 @@ private struct ChipBarView: View {
                     .frame(width: 20, height: 20)
             }
             .buttonStyle(.plain).help("Exit Screen").accessibilityLabel("Exit Screen")
-
-            Button { model.toggleHeadedHeadless() } label: {
-                Image(systemName: model.headlessBoot ? "arrow.up.right.square" : "arrow.down.left.square")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .frame(width: 20, height: 20)
-            }
-            .buttonStyle(.plain)
-            .help(model.headlessBoot ? "Pop Out Phone Window" : "Embed Phone Window")
-            .accessibilityLabel(model.headlessBoot ? "Pop Out Phone Window" : "Embed Phone Window")
         }
     }
 
@@ -2402,8 +2447,8 @@ struct ContentView: View {
         Color(hex: 0xB387F0), Color(hex: 0xE8A06A), Color(hex: 0xE87C9A),
     ]
 
-    /// Home-screen icon for an installed Android app: letter avatar tile
-    /// (we can't cheaply extract real icons from APKs) + display name.
+    /// Home-screen icon for an installed Android app: its own icon, or its
+    /// initial until that is known, and its name.
     /// `dimmed` marks tiles shown while the phone is off; `busy` shows the
     /// boot-in-progress spinner.
     private func androidAppIcon(_ app: HomeApp, dimmed: Bool = false,
@@ -2412,18 +2457,23 @@ struct ContentView: View {
         let color = Self.avatarPalette[abs(app.packageName.hashValue) % Self.avatarPalette.count]
         return Button(action: action) {
             VStack(spacing: 7) {
-                ZStack {
-                    Text(String(name.prefix(1)).uppercased())
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color.slateDeep)
-                        .frame(width: 58, height: 58)
-                        .background(
-                            LinearGradient(colors: [color, color.opacity(0.72)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .opacity(dimmed ? 0.55 : 1)
+                Group {
+                    if let icon = model.icon(for: app.packageName) {
+                        Image(nsImage: icon).resizable().interpolation(.high)
+                    } else {
+                        Text(String(name.prefix(1)).uppercased())
+                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.slateDeep)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(
+                                LinearGradient(colors: [color, color.opacity(0.72)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                            )
+                    }
                 }
+                .frame(width: 58, height: 58)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .opacity(dimmed ? 0.55 : 1)
 
                 Text(name)
                     .font(.system(size: 10, weight: .medium))
@@ -2792,7 +2842,7 @@ struct SettingsAppView: View {
             SettingsCard(title: "Window") {
                 prefToggle("Keep the phone inside this window",
                            "Turn off to give the phone a window of its own.",
-                           $model.headlessBoot)
+                           Binding(get: { model.headlessBoot }, set: { model.setPhoneInside($0) }))
                 Divider().background(Color.white.opacity(0.08))
                 prefToggle("Remember window position",
                            "Reopen where you last left the window on screen.",

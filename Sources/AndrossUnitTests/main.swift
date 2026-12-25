@@ -168,6 +168,13 @@ expectEqual(resolveTargetDevice(isRunning: false, activeDeviceName: "", lastUsed
 expectEqual(resolveTargetDevice(isRunning: true, activeDeviceName: "a", lastUsed: "b", selectedAVD: nil, avds: ["a", "b"]), "a",
             "the running phone wins")
 
+// MARK: app icons
+
+expectEqual(AndrossParse.appIcons(from: "com.a.b iVBORw0KGgo=\r\nWARNING: linker\ncom.a.c aGVsbG8=\n../evil.x iVBORw0KGgo=\n").keys.sorted(), ["com.a.b"],
+            "only PNGs under a real package name are taken")
+expect(!AndrossParse.isPackageName("com.a; reboot") && !AndrossParse.isPackageName("com.a/../b") && AndrossParse.isPackageName("jp.naver.line.android"),
+       "a package name can't carry a command or a path")
+
 // MARK: app source
 
 let playImage = "system-images/android-34/google_apis_playstore/arm64-v8a"
