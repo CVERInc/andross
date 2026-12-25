@@ -48,10 +48,12 @@ public final class ScrcpyClient: @unchecked Sendable {
         "84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a"
 
     private static let clientVersion = "4.0"
-    private static let devicePushPath = "/data/local/tmp/andross-scrcpy-server.jar"
 
     private let serial: String
     private let scid: UInt32
+    /// One per session: the server deletes its own file on the way out, and a
+    /// shared name let a closing session delete the one that had just opened.
+    private var devicePushPath: String { "/data/local/tmp/andross-\(socketName).jar" }
     private let socketName: String
 
     private var serverProcess: Process?
@@ -93,15 +95,15 @@ public final class ScrcpyClient: @unchecked Sendable {
         }
 
         let em = EmulatorManager.shared
-        let push = em.adb(serial, ["push", jarURL.path, Self.devicePushPath])
+        let push = em.adb(serial, ["push", jarURL.path, devicePushPath])
         guard push.ok else {
-            Ln.warn("scrcpy: adb push failed: \(push.stderr)")
+            Ln.warn("Couldn't send the screen helper to the phone: \(push.stderr)")
             return nil
         }
 
         let forward = em.adb(serial, ["forward", "tcp:0", "localabstract:\(socketName)"])
         guard forward.ok, let port = Int(forward.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            Ln.warn("scrcpy: adb forward failed: \(forward.stderr)")
+            Ln.warn("Couldn't reach the screen helper on the phone: \(forward.stderr)")
             return nil
         }
         forwardedPort = port
@@ -148,7 +150,7 @@ public final class ScrcpyClient: @unchecked Sendable {
         }
 
         guard let nameBytes = readExactly(fd: videoFD, count: 64) else {
-            Ln.warn("scrcpy: device name read failed")
+            Ln.warn("The screen helper on the phone didn't answer.")
             stop()
             return nil
         }
@@ -204,7 +206,7 @@ public final class ScrcpyClient: @unchecked Sendable {
             "max_fps=60",
         ]
         process.arguments = ["-s", serial, "shell",
-                             "CLASSPATH=\(Self.devicePushPath)", "app_process", "/",
+                             "CLASSPATH=\(devicePushPath)", "app_process", "/",
                              "com.genymobile.scrcpy.Server", Self.clientVersion] + options
         // Nobody reads these; a Pipe() nobody drains would block the child
         // dead once adb/the server write enough to fill the kernel pipe
@@ -440,12 +442,12 @@ public final class ScrcpyClient: @unchecked Sendable {
         ].compactMap { $0 }
     }
 
-    static func bundledServerURL() -> URL? {
-        for base in serverSearchBases() {
-            let jar = base.appendingPathComponent(serverName)
-            if FileManager.default.fileExists(atPath: jar.path) { return jar }
-        }
-        return nil
+    static func bundledServerURL() -> URL? { resourceURL(serverName) }
+
+    static func resourceURL(_ name: String) -> URL? {
+        serverSearchBases()
+            .map { $0.appendingPathComponent(name) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// `andross --verify-resources` — answers, from wherever the binary is installed, whether the
@@ -467,6 +469,10 @@ public final class ScrcpyClient: @unchecked Sendable {
         }
         guard verifyBundledServerChecksum() else {
             FileHandle.standardError.write(Data("✗ scrcpy-server found at \(url.path) but its checksum does not match.\n".utf8))
+            return 1
+        }
+        guard resourceURL(EmulatorManager.appIconsHelper) != nil else {
+            FileHandle.standardError.write(Data("✗ andross cannot find \(EmulatorManager.appIconsHelper).\n".utf8))
             return 1
         }
         print("✓ scrcpy-server: \(url.path)")

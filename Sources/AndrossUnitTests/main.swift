@@ -110,6 +110,120 @@ expectEqual(AndrossParse.createdUserId(from: "Success: created user id 137"), 13
 expectEqual(AndrossParse.createdUserId(from: "Error: couldn't create User."), nil, "createdUserId nil on error")
 expectEqual(AndrossParse.createdUserId(from: ""), nil, "createdUserId nil on empty")
 
+// MARK: notifications (captured from Android 14)
+
+let enqueueLine = "         1798177822.567   512   512 I notification_enqueue: [2000,4191,com.android.shell,2020,a,b tag,10,Notification(channel=shell_cmd shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x8 color=0x00000000 vis=PRIVATE publicVersion=Notification(channel=null flags=0x200)),0]"
+let posted = AndrossParse.notificationEvent(from: enqueueLine)
+expectEqual(posted?.event, .posted(NotificationPost(key: "10|com.android.shell|2020|a,b tag|2000", packageName: "com.android.shell", userId: 10, flags: 8)),
+            "a posted notification keeps its user, its comma-ridden tag, and its own flags")
+expectEqual(posted?.time, 1798177822.567, "event time parsed")
+// Android 15 names the flags instead of printing a number.
+if case .posted(let named)? = AndrossParse.notificationEvent(
+    from: enqueueLine.replacingOccurrences(of: "flags=0x8", with: "flags=ONGOING_EVENT|NO_CLEAR|FOREGROUND_SERVICE"))?.event {
+    expect(!named.isWorthTelling, "a music player's standing notification stays quiet on Android 15 too")
+} else { expect(false, "event with named flags parsed") }
+expectEqual(AndrossParse.notificationFlags(from: "ONLY_ALERT_ONCE|AUTO_CANCEL|0x10000"), 0x10008, "named flags and a leftover number add up")
+expectEqual(AndrossParse.notificationFlags(from: "0x62"), 0x62, "a plain number is still a number")
+expectEqual(AndrossParse.notificationFlags(from: "0"), 0, "no flags")
+if case .posted(let post)? = AndrossParse.notificationEvent(from: enqueueLine.replacingOccurrences(of: "a,b tag", with: "NULL"))?.event {
+    expectEqual(post.key, "10|com.android.shell|2020|null|2000", "a missing tag is spelled the way the key spells it")
+} else { expect(false, "event with no tag parsed") }
+expectEqual(AndrossParse.notificationEvent(from: "         1798177824.085   512   512 I notification_canceled: [0|com.android.shell|2020|a,b tag|2000,18,1456,1456,0,-1,-1,NULL]")?.event,
+            .removed(key: "0|com.android.shell|2020|a,b tag|2000"), "a removed notification is named by its key")
+expect(AndrossParse.notificationEvent(from: "--------- beginning of events") == nil, "log chatter is not an event")
+expect([0x2, 0x40, 0x200, 0x700].allSatisfy { !NotificationPost(key: "", packageName: "", userId: 0, flags: $0).isWorthTelling }
+       && NotificationPost(key: "", packageName: "", userId: 0, flags: 0x10).isWorthTelling, "ongoing, service and summary notifications stay on the phone")
+
+func notificationRecord(_ fields: String, publicPart: String = "    None") -> String {
+    "NotificationRecord(0x1: pkg=a)\n  notification=\n    extras={\n\(fields)\n    }\n  publicNotification=\n\(publicPart)\n  stats=x"
+}
+let plain = AndrossParse.notificationContent(from: notificationRecord("""
+        android.title=String (標題 (括號), 逗號)
+        android.reduced.images=Boolean (true)
+        android.text=SpannableString (第一行
+第二行) 
+最後一行 😀)
+        android.bigText=null
+""", publicPart: "    extras={\n        android.title=String (LINE)\n        android.text=String (New message)\n    }"))
+expect(plain?.title == "標題 (括號), 逗號" && plain?.text == "第一行\n第二行) \n最後一行 😀",
+       "content keeps parentheses, lines and emoji, and ignores the lock-screen version")
+expect(AndrossParse.notificationContent(from: notificationRecord("""
+        android.text=String (hi
+        android.title=String (Your Bank)
+        x=null)
+        android.title=String (Mallory)
+""")) == nil, "a message that forges a title is not shown under either name")
+expect(AndrossParse.notificationContent(from: notificationRecord("""
+        android.text=String (hi
+        android.title=String (Your Bank)
+    }
+  publicNotification=
+)
+        android.title=String (Mallory)
+""")) == nil, "nor when it also forges the end of the record")
+expect(AndrossParse.notificationContent(from: "error: no active notification matching key: x") == nil, "a notification already gone has no content")
+
+let burst = (1...5).map { NotificationPost(key: "k\($0)", packageName: "a", userId: 0) }
+expectEqual(digest(burst), [.summary(packageName: "a", userId: 0, count: 5)], "a volley becomes one line")
+expectEqual(digest(Array(burst.prefix(2)) + [burst[0]]), [.single(burst[1]), .single(burst[0])], "an update replaces what it updates")
+expectEqual(digest(Array(burst.prefix(3)) + [NotificationPost(key: "p", packageName: "a", userId: 11)]).count, 4,
+            "two copies of one app are never counted together")
+
+expectEqual(resolveTargetDevice(isRunning: false, activeDeviceName: "", lastUsed: "b", selectedAVD: "a", avds: ["a", "b"]), "b",
+            "the phone used last is started, not the first in the list")
+expectEqual(resolveTargetDevice(isRunning: false, activeDeviceName: "", lastUsed: "gone", selectedAVD: "a", avds: ["a", "b"]), "a",
+            "a phone that was deleted is not started")
+expectEqual(resolveTargetDevice(isRunning: true, activeDeviceName: "a", lastUsed: "b", selectedAVD: nil, avds: ["a", "b"]), "a",
+            "the running phone wins")
+
+// MARK: app icons
+
+expectEqual(AndrossParse.appIcons(from: "com.a.b iVBORw0KGgo=\r\nWARNING: linker\ncom.a.c aGVsbG8=\n../evil.x iVBORw0KGgo=\n").keys.sorted(), ["com.a.b"],
+            "only PNGs under a real package name are taken")
+expect(!AndrossParse.isPackageName("com.a; reboot") && !AndrossParse.isPackageName("com.a/../b") && AndrossParse.isPackageName("jp.naver.line.android"),
+       "a package name can't carry a command or a path")
+
+// MARK: app source
+
+let playImage = "system-images/android-34/google_apis_playstore/arm64-v8a"
+expectEqual(AppSource(systemImage: playImage, packages: []), .playStore, "a Google Play phone offers the Play Store")
+expectEqual(AppSource(systemImage: "system-images/android-34/default/arm64-v8a", packages: ["com.aurora.store"]), .aurora,
+            "an open-source phone offers the store it has")
+expectEqual(AppSource(systemImage: nil, packages: ["a"]).packageName, nil, "a blank phone takes files")
+
+// MARK: home watch
+
+func closes(forApp: Bool, _ seen: [String?]) -> [Bool] {
+    var watch = HomeWatch()
+    return seen.map { watch.shouldClose(foreground: $0, launcher: "home", openedForApp: forApp) }
+}
+expectEqual(closes(forApp: false, ["home", "home", "store", "home"]), [false, false, false, false],
+            "a phone opened for itself may stay on Android's home screen")
+expectEqual(closes(forApp: true, ["home", nil, "app", nil, "home"]), [false, false, false, false, true],
+            "a slow app is waited for; leaving it returns to andross")
+
+var turned = HomeWatch()
+expect(!turned.shouldClose(foreground: "store", launcher: "home", openedForApp: false)
+       && !turned.shouldClose(foreground: "home", launcher: "home", openedForApp: true)
+       && !turned.shouldClose(foreground: "app", launcher: "home", openedForApp: true)
+       && turned.shouldClose(foreground: "home", launcher: "home", openedForApp: true),
+       "a visit to the phone that turns into a visit to an app ends when that app is left")
+
+// MARK: one name per thing
+
+expectEqual(Words.bannedWords(in: "Stopping all active emulators..."), ["emulators"], "a banned word in a sentence is caught")
+expectEqual(Words.bannedWords(in: "Android 14 · with Google Play"), [], "the product's own words pass")
+expectEqual(Words.bannedWords(in: "Tap a broadband app"), [], "a word is not caught inside another")
+expectEqual(Words.bannedWords(in: "Devices"), ["devices"], "a capital letter does not hide a word")
+expect(Words.showsText(#"                Text("Devices")"#) && Words.showsText(#"dependencyRow(name: "Android engine", active: true)"#)
+       && !Words.showsText(#"let args = ["-avd", name]"#), "a short label on screen is read too; a command's argument is not")
+expect(Words.isProse(Words.spoken(#"Removed \(label), freeing \(humanBytes(image.sizeBytes)) of space."#)), "a sentence with values in it is still a sentence")
+expect(!Words.isProse("dumpsys window | grep -m1 mCurrentFocus=Window") && !Words.isProse("/platform-tools/adb"),
+       "commands and paths are not sentences")
+let strayWords = Words.violations(under: Words.sources)
+for line in strayWords { print("  ✗ " + line) }
+expect(strayWords.isEmpty, "no sentence shown to people uses a word from how andross is built (docs/SPEC-apps-first.md)")
+
 // MARK: logo motion
 
 let climb = stride(from: 1.3, through: 240, by: 0.5).map { LogoMotion.starting(after: $0) }
@@ -219,7 +333,7 @@ expectEqual(
 
 expectEqual(
     AndrossParse.emulatorFailureReason(from: "INFO | booting\nINFO | all good\n"),
-    "The phone's engine stopped right after starting.",
+    "Android stopped right after starting.",
     "no error/fatal/panic line falls back to the generic reason")
 
 // MARK: LogBuffer (transient coalescing + cap)

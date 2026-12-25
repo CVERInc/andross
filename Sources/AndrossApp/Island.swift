@@ -24,6 +24,7 @@ struct Island<Trailing: View>: View {
     /// notch, because only the phone screen has content to keep clear of the
     /// status-bar corners. When always-open the wordmark is simply always home.
     var alwaysExpanded: Bool = false
+    var title = "andross"
     /// Context controls for the top-right — the phone's keys on the screen, the
     /// screen/pop-out toggles on the home screen, nothing when idle at home.
     @ViewBuilder var trailing: () -> Trailing
@@ -129,7 +130,7 @@ struct Island<Trailing: View>: View {
             // sit on the right — back where the phone puts the carrier name, the
             // spot it lost when the header lost its title bar.
             .overlay(
-                Text("andross")
+                Text(title)
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .kerning(0.5)
                     .foregroundColor(.white.opacity(0.9))
@@ -152,10 +153,10 @@ struct Island<Trailing: View>: View {
     /// (nil for a borderless window — the old yellow-light bug).
     private var lights: some View {
         HStack(spacing: 9) {
-            Button { NSApp.terminate(nil) } label: {
+            Button { model.hideWindow() } label: {
                 Circle().fill(Color.slateRed).frame(width: 12, height: 12)
             }
-            .buttonStyle(.plain).help("Close (quits andross)").accessibilityLabel("Close")
+            .buttonStyle(.plain).help("Close — the phone stays on. Quit andross to turn it off.").accessibilityLabel("Close")
 
             Button { model.mainWindow?.miniaturize(nil) } label: {
                 Circle().fill(Color(hex: 0xFFBD2E)).frame(width: 12, height: 12)

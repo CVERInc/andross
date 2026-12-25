@@ -8,10 +8,37 @@ import Foundation
 // `streamScreen`); `captureScreen` remains for one-shot grabs. A future
 // h264 scrcpy-style encoder could cut bandwidth without changing this API.
 
+/// Decides when the phone's screen should give way to andross's own home.
+///
+/// Going back to Android's home screen ends the visit only if the visit was for
+/// an app that did open. Someone who opened the phone itself may stay there:
+/// the Play Store and Android's settings are reached no other way.
+public struct HomeWatch: Sendable {
+    private var sawApp = false
+
+    public init() {}
+
+    /// `openedForApp` is asked every time: a visit that began on the phone
+    /// itself becomes a visit to an app when a notification is clicked.
+    public mutating func shouldClose(foreground: String?, launcher: String, openedForApp: Bool) -> Bool {
+        guard openedForApp else {
+            sawApp = false
+            return false
+        }
+        guard let foreground else { return false }
+        if foreground != launcher { sawApp = true }
+        return sawApp && foreground == launcher
+    }
+}
+
 extension EmulatorManager {
+    /// Each display has its own mCurrentFocus line, and one without a window says
+    /// `null` — often the first. Only a line naming a window is an answer.
+    private static let focusQuery = "dumpsys window | grep -m1 mCurrentFocus=Window"
+
     /// Package of the window currently focused on the device.
     public func foregroundPackage(serial: String) -> String? {
-        let result = adb(serial, ["shell", "dumpsys window | grep -m1 mCurrentFocus"])
+        let result = adb(serial, ["shell", Self.focusQuery])
         guard result.ok else { return nil }
         return AndrossParse.focusedPackage(from: result.stdout)
     }
@@ -19,7 +46,7 @@ extension EmulatorManager {
     /// Whether `packageName` is focused — and, when `userId` is given, whether
     /// it is that user's copy.
     public func isForeground(serial: String, packageName: String, userId: Int?) -> Bool {
-        let result = adb(serial, ["shell", "dumpsys window | grep -m1 mCurrentFocus"])
+        let result = adb(serial, ["shell", Self.focusQuery])
         guard result.ok, AndrossParse.focusedPackage(from: result.stdout) == packageName else { return false }
         return userId == nil || AndrossParse.focusedUserId(from: result.stdout) == userId
     }

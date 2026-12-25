@@ -1,0 +1,138 @@
+# Apps first — what andross is, and how we know it is done
+
+> Written 2026-12-25, after a day of using andross for real: one messaging app,
+> moved off a physical phone, receiving its messages on the Mac. This replaces
+> the sentence at the top of `SPEC-phone-first-shell.md` ("andross is a phone,
+> not an emulator frontend"). That spec moved the product from *emulator* to
+> *phone*. This one moves it from *phone* to *apps*.
+
+## The sentence
+
+**andross puts the Android apps you can't avoid on your Mac, one copy per
+profile. The Android phone behind them is plumbing.**
+
+Nobody wants a phone on their Mac. They want the one app that has no desktop
+version, they want its messages to reach them, and some want it twice, under two
+logins. Running an `.apk` needs an Android system, so there is one. It should be
+as present as the engine under a car's hood.
+
+## The ruler
+
+Hand andross to someone who has never seen it, on a Mac with nothing installed.
+
+1. **To their app.** From first launch they reach their app, open and signed
+   in, without typing a name for anything, without meeting a word from the
+   banned list below, and without a dead end. Before the download starts they
+   make two decisions: start, and agree to Google's terms.
+2. **Messages find them.** With the window closed, a message to that app shows
+   as a Mac notification within two seconds. Clicking it opens that app.
+3. **A second copy.** The same app under a second profile takes a name and
+   three clicks. Wherever the two copies appear (home, a notification) they
+   cannot be mistaken for each other.
+4. **Nothing is lost by accident.** No action destroys data without saying
+   exactly what. Phones leave through the Trash. In folders andross shares
+   with other Android tools, it removes only what it lists.
+5. **Every number is measured.** A size or a time on screen comes from a
+   measurement, not an estimate from memory.
+6. **Nothing was taken away.** Several phones, the choice of Android flavor,
+   window sizes, a separate phone window, installing an `.apk`: all still
+   there, under Advanced, and none of it on the path above.
+
+A feature is done when the clause it serves passes on a phone created for the
+test, and what could be checked by a machine is checked in CI.
+
+## One name per thing
+
+| the thing | its name | where it may appear | never |
+|---|---|---|---|
+| whose copy of an app this is | **profile** | everywhere | identity, sandbox, user, Owner |
+| the running system | **Android** | everywhere | emulator, device, engine |
+| one installed Android | **phone** | Advanced, and messages about a specific one | AVD, virtual device |
+| an Android release | **Android 14** | Advanced | API level 34 |
+| the flavors | with Google Play / without Google (Aurora Store) / bare Android | Advanced | AOSP, Play image |
+| what installs Android | (unnamed; it just happens) | — | SDK, Homebrew, Java, JRE, sdkmanager, adb |
+
+`Sources/AndrossUnitTests/Words.swift` holds the list. The tests read every
+string in the app that is a sentence or sits on a line that puts text on
+screen, and fail when one uses a banned word. Seven strings are excused, each
+with its reason: they name Homebrew and Java where andross installs or removes
+them. That list empties when andross installs Android by itself.
+
+## What the ruler found (2026-12-25)
+
+Measured on the build at `184089c`. Screens photographed from a copy of the app
+with no phones and no engine; sizes read from Google's package list.
+
+| # | clause | found | state |
+|---|---|---|---|
+| 1 | to their app | First launch says "No apps yet. Drop an .apk file" to someone who has no phone. The way forward is two screens away, under Phones → Add. | open |
+| 2 | to their app | Creating asks for a name before it will start. | open |
+| 3 | to their app | Without Homebrew the only help is the text "see brew.sh", and "Create your first phone" still looks ready. | open |
+| 4 | to their app | Progress is a console: raw `sdkmanager` lines under a spinner. | open |
+| 5 | to their app | Google's license terms were accepted on the person's behalf, by piping fifty `y`. Now asked before any download, with the terms one click away. | done |
+| 6 | to their app | 24 strings shown to people used banned words (AVD, SDK, Homebrew, JRE, emulator, virtual device, purge). Reworded; the check that now guards them found the 24th. | done |
+| 7 | messages | Works, measured: about 1 s, with the app not running and the phone 29 s after start. | done |
+| 8 | messages | Quitting (⌘Q) turns Android off and notifications stop, without a word. Opening andross does not turn Android on. After a restart of the Mac nothing starts. | open |
+| 9 | messages | The batch after the Mac wakes, and a click on a notification opening the app, are built but have not been watched working. | unverified |
+| 10 | a second copy | Possible, but found under Phones, and the copy is told apart by 9 pt text under its icon. | open |
+| 11 | a second copy | Profiles show Android's own word "Owner". | open |
+| 12 | nothing lost | "Delete all phones and their data" erased the whole of `~/.android` in place, adb keys included, and not through the Trash. Now it moves the phones to the Trash, names them first, and leaves the folder alone. | done |
+| 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app now says "downloads about 2 GB, uses about 6 GB" and refuses below 8 GB free instead of 3. | done |
+| 14 | measured | Turning a phone off saves a 1.4 GB snapshot that the next start does not need. | open |
+| 15 | nothing taken away | All there. The "Size" preset list and the phone's own window are legacy from the emulator-frontend days and now sit under the green light and Advanced. | done |
+| 16 | — | Every start forces the phone's DNS to 8.8.8.8, whatever network the Mac is on. It dates from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. Remove only after a start without it is watched resolving names. | open |
+
+## What each piece must do to be done
+
+**Home.** Shows apps, grouped under the profile that owns them. With one
+profile there is no heading. A heading has a + that offers the apps another
+profile already has. Opening an app in a profile that isn't in front brings
+that profile forward first; nobody "switches". Three states exist besides
+apps: *no Android yet* (one card: what andross is, one button), *Android but no
+apps* (one card: open the store), *starting* (the mark rising). Done when the
+ruler's clauses 1 and 3 pass and a 40-character app name, a 30-character
+profile name, 30 apps and 0 apps all lay out without clipping or overlap.
+
+**Profiles** (dock). Lists profiles with their own names, renames them, adds
+one, erases one. Erasing says how many apps and whose logins go with it.
+Android runs one extra profile beside the first; a third is a separate one that
+andross brings forward when its app is opened. That limit is said once, when the
+third is added, and nowhere else.
+
+**Getting Android.** One button. Terms shown, agreed by the person. No name
+asked. One line of progress in words, a percentage when there is one, details
+on request. Ends with the store open. A failure says what failed and offers to
+try again. No Homebrew, no Java: andross downloads Google's three packages
+itself, checks them against Google's checksums, and writes the phone's
+configuration directly. A Mac that already has the Homebrew engine keeps using
+it.
+
+**Staying reachable.** Opening andross starts Android. Closing the window
+leaves it on. Quitting says once that notifications stop. "Open at login" is one
+switch, off until asked for.
+
+**Advanced** (in Settings). Phones (add, start, shut down, delete to the
+Trash), Android versions, window options, activity, uninstall. Uninstalling
+removes only what andross put there, and phones go to the Trash.
+
+## Order of work
+
+1. Truth and safety: findings 5, 6, 12, 13 and the vocabulary check in CI. Done 2026-12-25.
+2. Home by profile, the Profiles page, phones into Advanced: 10, 11.
+3. Android without Homebrew or Java (a spike first, then the build): 3, 5.
+4. The first-launch card on top of 3: 1, 2, 4.
+5. Staying reachable: 8, 9, 14, 16.
+
+## Where the limit is
+
+- An `.apk` cannot run without an Android system. andross hides it; it cannot
+  remove it. It costs 4.3 GB of disk once, about 1.4 GB per phone, and 2 GB of
+  memory while on.
+- Android allows one profile beside the first. More need a switch (hidden
+  behind opening the app) or another phone. Profiles separate logins and data;
+  they share one network address.
+- Screens an app marks as secure arrive black in the stream. The engine's own
+  screenshot sees them; using it as a fallback is not built.
+- Google's system image is Google's to distribute. andross downloads it from
+  Google on the person's Mac, after they agree to Google's terms, and never
+  ships it.

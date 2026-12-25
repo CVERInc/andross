@@ -68,15 +68,44 @@ public func homeApps(users: [EmulatorManager.AndroidUser],
     return apps
 }
 
+/// Where a phone gets its apps.
+public enum AppSource: Equatable, Sendable {
+    case playStore
+    case aurora
+    /// No store on it: apps come in as .apk files.
+    case files
+
+    public var packageName: String? {
+        switch self {
+        case .playStore: return "com.android.vending"
+        case .aurora: return "com.aurora.store"
+        case .files: return nil
+        }
+    }
+
+    public init(systemImage: String?, packages: [String]) {
+        if systemImage?.contains("playstore") == true {
+            self = .playStore
+        } else if packages.contains("com.aurora.store") {
+            self = .aurora
+        } else {
+            self = .files
+        }
+    }
+}
+
 /// Resolve which AVD an action should target.
 ///
-/// When a phone is running and we know which AVD it booted from, prefer that;
-/// otherwise fall back to the user's selection, then the first known AVD.
+/// The running phone, when we know which AVD it booted from. Otherwise the one
+/// used last: with several phones, the first in the list is just whichever name
+/// sorts first, and starting that one opens somebody's app on the wrong phone.
 public func resolveTargetDevice(isRunning: Bool,
                                 activeDeviceName: String,
+                                lastUsed: String? = nil,
                                 selectedAVD: String?,
                                 avds: [String]) -> String? {
     if isRunning, !activeDeviceName.isEmpty { return activeDeviceName }
+    if let lastUsed, avds.contains(lastUsed) { return lastUsed }
     return selectedAVD ?? avds.first
 }
 

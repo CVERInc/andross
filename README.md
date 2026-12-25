@@ -51,16 +51,19 @@ launch macOS may warn it is unsigned — right-click → Open.
 
 * **Home** — shows the apps installed for the current identity; click one to
   open it on the virtual phone. Drop an `.apk` anywhere in the window to install.
+  Closing the window leaves the phone on, so notifications keep coming; click the
+  Dock icon to get it back. Quitting andross (⌘Q) turns the phone off.
+* **Android** (dock) — the phone's own screen; starts the phone if it is off.
 * **Phones** (dock) — create your first virtual phone (it checks for and guides
-  you through installing Java and the Android engine), then start or delete it.
-  While a phone runs, its sandboxes live here too: create, switch, and delete
-  isolated identities, and add installed apps to a new identity in one click.
-* **Storage** (dock) — disk usage on this Mac, installed Android versions (remove
-  the ones you don't use), and a clean-uninstall wizard (including the Homebrew
-  components).
-* **System** (dock) — engine status (Java, Android engine, Homebrew) and recent
-  activity.
-* **Settings** (dock) — window preferences and **Shut Down Phone**.
+  you through installing Java and the Android engine), then start it, shut it
+  down or delete it. While a phone runs, its profiles live here too: create,
+  switch and delete them, and add installed apps to a new one in one click.
+* **Play Store** (dock) — get more apps. A phone without Google opens the store
+  it has instead, or asks for an `.apk` file.
+* **Settings** (dock) — show the phone's notifications on the Mac, and see the
+  space phones take. **Advanced** holds the rest: window preferences, installed
+  Android versions, recent activity, and a clean-uninstall wizard (including the
+  Homebrew components).
 
 ---
 

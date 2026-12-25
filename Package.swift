@@ -19,6 +19,7 @@ let package = Package(
             // Vendored scrcpy-server (Apache-2.0) — pushed to the emulated
             // device and run there via app_process; see Third-Party/scrcpy.
             .copy("Resources/scrcpy-server"),
+            .copy("Resources/app-icons.jar"),
         ]),
         // Native macOS SwiftUI app interface.
         .executableTarget(name: "AndrossApp", dependencies: [
