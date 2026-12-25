@@ -70,17 +70,42 @@ extension EmulatorManager {
         adb(serial, ["shell", "am", "switch-user", "\(id)"]).ok
     }
 
-    /// Put a profile in front and wait until it is: `am switch-user` returns
-    /// before the switch has happened, and an app opened in between opens for
-    /// nobody. Measured at about 5 s for a profile that had never been in front.
+    /// How many profiles this Android will hold, from `pm get-max-users`
+    /// ("Maximum supported users: 4").
+    public func maxProfiles(serial: String) -> Int? {
+        let result = adb(serial, ["shell", "pm", "get-max-users"])
+        guard result.ok else { return nil }
+        return AndrossParse.maxUsers(from: result.stdout)
+    }
+
+    /// Put a profile in front. `-w` asks Android to answer only once the
+    /// switch is done; the loop after it covers an Android that answers early.
+    /// Even so, callers open the app until it is seen in front: an app opened
+    /// while profiles are still changing places opens for nobody. Measured at
+    /// about 5 s for a profile that had never been in front, 1 s for one that had.
     @discardableResult
     public func bringForward(serial: String, userId: Int, timeout: TimeInterval = 20) -> Bool {
         if currentUserId(serial: serial) == userId { return true }
         adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"])
-        guard switchUser(serial: serial, id: userId) else { return false }
+        // A profile nobody walked through Android's welcome screens counts as
+        // not set up, and Android then ignores the Home key in it: the app
+        // could never be left, and an app left in front takes itself as read.
+        // andross's profiles hold apps; there is nothing to set up.
+        if userId != 0 {
+            adb(serial, ["shell", "settings", "put", "--user", "\(userId)", "secure", "user_setup_complete", "1"])
+            // The first profile has no lock screen on these phones; a new one
+            // gets one, and it comes up at every switch, in front of the app
+            // that was asked for. Make them alike.
+            adb(serial, ["shell", "locksettings", "set-disabled", "--user", "\(userId)", "true"])
+        }
+        guard adb(serial, ["shell", "am", "switch-user", "-w", "\(userId)"]).ok
+                || switchUser(serial: serial, id: userId) else { return false }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if currentUserId(serial: serial) == userId { return true }
+            if currentUserId(serial: serial) == userId {
+                adb(serial, ["shell", "wm", "dismiss-keyguard"])
+                return true
+            }
             Thread.sleep(forTimeInterval: 0.4)
         }
         return false

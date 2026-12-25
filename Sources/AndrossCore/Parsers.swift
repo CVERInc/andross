@@ -126,6 +126,34 @@ public enum AndrossParse {
         output.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
     }
 
+    /// `Maximum supported users: 4`
+    public static func maxUsers(from output: String) -> Int? {
+        guard let match = output.range(of: #"users: \d+"#, options: .regularExpression) else { return nil }
+        return Int(output[match].dropFirst("users: ".count))
+    }
+
+    /// The focus line of the phone's own screen, out of the `Display:` and
+    /// `mCurrentFocus=` lines of `dumpsys window displays`.
+    ///
+    /// Android keeps one such line per display, and the screen stream is a
+    /// display of its own with nothing focused on it. The plain `dumpsys
+    /// window` is no use at all: once any app has stopped responding, it opens
+    /// with a copy of the displays as they were at that moment, and the first
+    /// focus line in it is that moment's, for good.
+    public static func screenFocusLine(from output: String) -> String? {
+        let lines = output.components(separatedBy: .newlines)
+        var onScreen = false
+        for line in lines {
+            if let id = line.range(of: #"Display: mDisplayId=\d+"#, options: .regularExpression) {
+                onScreen = line[id].hasSuffix("=0")
+            } else if onScreen, line.contains("mCurrentFocus=") {
+                return line
+            }
+        }
+        // An Android that words its displays differently: the first that names a window.
+        return lines.first { $0.contains("mCurrentFocus=Window") }
+    }
+
     /// Parse the focused package out of a `dumpsys window` mCurrentFocus line:
     /// `mCurrentFocus=Window{1fafa71 u0 com.example.app/com.example.app.MainActivity}`
     public static func focusedPackage(from output: String) -> String? {

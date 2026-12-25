@@ -290,6 +290,9 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// How many openings are waiting on a profile to come forward.
+    private(set) var bringingForward = 0
+
     /// "Go home" and "open this" in the order they were asked for. Sent
     /// separately, a late "go home" lands on the app that was just opened.
     private let phoneCommands = DispatchQueue(label: "net.cver.andross.phone-commands", qos: .userInitiated)
@@ -602,6 +605,7 @@ final class AppModel: ObservableObject {
     
     func refreshIdentities() {
         let given = profileNames
+        let namesAsOf = namesChanged
         Task.detached(priority: .userInitiated) {
             let manager = EmulatorManager.shared
             let running = manager.runningAVDs()
@@ -629,6 +633,12 @@ final class AppModel: ObservableObject {
                 // half up answers every question with "nothing": no users, no
                 // apps. Taking that at face value emptied the home grid.
                 guard self.boot == nil || self.boot?.end == .up else { return }
+                // A name changed while this was looking: look again with it.
+                guard namesAsOf == self.namesChanged else {
+                    self.refreshIdentities()
+                    return
+                }
+                if serial == nil { self.addingToProfile = nil }
 
                 // Only re-run the (du-heavy) storage scan when the device
                 // state actually changed — this runs on a 6s poll.
@@ -669,10 +679,13 @@ final class AppModel: ObservableObject {
         Task.detached(priority: .userInitiated) {
             if let user = EmulatorManager.shared.createUser(serial: serial, name: name) {
                 await MainActor.run {
+                    self.forgetProfileNames(phone: self.activeDeviceName, userId: user.userId)
                     self.refreshIdentities()
                     self.log("Profile [\(name)] is ready. Add an app to it to get a copy with its own login.")
-                    if !user.isProfile {
-                        // The one place this limit is said.
+                    if !user.isProfile, !UserDefaults.standard.bool(forKey: "saidProfilesTakeTurns") {
+                        // The one time this limit is explained. After this the
+                        // Profiles page marks such a profile "takes turns".
+                        UserDefaults.standard.set(true, forKey: "saidProfilesTakeTurns")
                         let alert = NSAlert()
                         alert.messageText = "“\(name)” takes turns with the others"
                         alert.informativeText = "Android runs one extra profile beside the first. Any further one, like this, comes forward when you open one of its apps, and that takes a few seconds. While it is in front, apps in the other profiles wait."
@@ -681,12 +694,40 @@ final class AppModel: ObservableObject {
                     }
                 }
             } else {
+                let limit = EmulatorManager.shared.maxProfiles(serial: serial)
                 await MainActor.run {
                     self.log("Couldn't add profile [\(name)].")
+                    // Said where it was asked for: the log is three taps away.
+                    let alert = NSAlert()
+                    alert.messageText = "“\(name)” couldn't be added"
+                    if let limit, self.identities.count >= limit {
+                        alert.informativeText = "Android holds \(limit) profiles, and all \(limit) are in use. Erase one to add another."
+                    } else {
+                        alert.informativeText = "Android didn't accept it. Settings → Advanced → Activity has the details."
+                    }
+                    alert.addButton(withTitle: "OK")
+                    alert.runModal()
                 }
             }
         }
     }
+
+    /// Names outlive nothing: a profile's goes when it is erased, a phone's
+    /// profiles' go when the phone does. A new one may get the same number, or
+    /// the same phone id, and would otherwise wear a dead one's name.
+    func forgetProfileNames(phone: String, userId: Int? = nil) {
+        guard !phone.isEmpty else { return }
+        if let userId {
+            profileNames["\(phone)/\(userId)"] = nil
+        } else {
+            profileNames = profileNames.filter { !$0.key.hasPrefix("\(phone)/") }
+        }
+        namesChanged += 1
+    }
+
+    /// Counts changes to the names, so a look at the phone that began before
+    /// one does not put the old name back.
+    private var namesChanged = 0
 
     /// Give a profile the name people know it by. An empty name gives it back
     /// the one it had.
@@ -694,6 +735,7 @@ final class AppModel: ObservableObject {
         guard !activeDeviceName.isEmpty else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         profileNames["\(activeDeviceName)/\(id)"] = trimmed.isEmpty ? nil : trimmed
+        namesChanged += 1
         refreshIdentities()
     }
 
@@ -720,6 +762,10 @@ final class AppModel: ObservableObject {
             await MainActor.run {
                 if ok {
                     self.log("Profile erased.")
+                    // Android hands a freed number to the next profile, which
+                    // must not inherit this one's name.
+                    self.forgetProfileNames(phone: self.activeDeviceName, userId: id)
+                    if self.addingToProfile == id { self.addingToProfile = nil }
                     self.refreshIdentities()
                 } else {
                     self.log("Couldn't erase the profile.")
@@ -906,7 +952,8 @@ final class AppModel: ObservableObject {
     var appSource: AppSource {
         // Before there is a phone, the store the next one gets by default.
         guard let name = targetPhone else { return .playStore }
-        return AppSource(systemImage: systemImageOfPhone[name], packages: homeApps.map(\.packageName))
+        return AppSource(systemImage: systemImageOfPhone[name],
+                         packages: homeApps.filter { $0.userId == 0 }.map(\.packageName))
     }
 
     /// Dock: get more apps, from whatever this phone has.
@@ -916,7 +963,9 @@ final class AppModel: ObservableObject {
             return
         }
         if let store = appSource.packageName {
-            let app = HomeApp(packageName: store, userId: activeSerial == nil ? 0 : activeIdentityId)
+            // Always the first profile's: the tile must not depend on which
+            // profile happened to be in front last. Others get apps through "+".
+            let app = HomeApp(packageName: store, userId: 0)
             if activeSerial != nil { launchApp(app) } else { bootAndLaunch(app) }
             return
         }
@@ -1077,15 +1126,31 @@ final class AppModel: ObservableObject {
         let name = AppCatalog.displayName(for: app.packageName)
         log("Opening \(name)…")
         // Nobody switches profiles: opening an app brings its profile forward.
-        let front = profileInFront(for: app.userId, users: identities)
+        // Without the list of profiles there is no telling which one has to
+        // be in front; guessing could wait on a switch that cannot happen.
+        let front = identities.isEmpty ? activeIdentityId : profileInFront(for: app.userId, users: identities)
         let wasInFront = front == activeIdentityId
+        // While profiles change places the phone shows the other one's home
+        // screen for a moment, which is not the person leaving the app.
+        if !wasInFront { bringingForward += 1 }
         phoneCommands.async {
             let manager = EmulatorManager.shared
-            let ok = manager.bringForward(serial: serial, userId: front)
-                && manager.launchApp(serial: serial, packageName: app.packageName, userId: app.userId)
+            let ok: Bool
+            if wasInFront {
+                ok = manager.launchApp(serial: serial, packageName: app.packageName, userId: app.userId)
+            } else {
+                // Asked again until it is the one in front: an app opened while
+                // the switch is still under way opens for nobody.
+                ok = manager.bringForward(serial: serial, userId: front)
+                    && manager.launchUntilForeground(serial: serial, packageName: app.packageName,
+                                                     userId: app.userId, attempts: 4, settleSeconds: 1.5)
+            }
             Task { @MainActor in
                 if !ok { self.log("Couldn't open \(name).") }
-                if !wasInFront { self.refreshIdentities() }
+                if !wasInFront {
+                    self.bringingForward -= 1
+                    self.refreshIdentities()
+                }
             }
         }
         // With no separate emulator window, follow the app onto the screen.
@@ -1109,7 +1174,9 @@ final class AppModel: ObservableObject {
             // install` doesn't say what it installed, and reading the name out
             // of the APK would mean shipping aapt for one string.
             let before = Set(manager.listThirdPartyPackages(serial: serial, userId: 0))
-            let ok = manager.installAPK(serial: serial, path: url.path) { line, transient in
+            // Into the first profile only. `adb install` would otherwise put a
+            // copy in every profile, and a second copy is something people ask for.
+            let ok = manager.installAPK(serial: serial, path: url.path, userId: 0) { line, transient in
                 Task { @MainActor in
                     self.log("· " + line, transient: transient)
                 }
@@ -1137,7 +1204,8 @@ final class AppModel: ObservableObject {
             }
             guard let installed else { return }
 
-            let launched = manager.launchUntilForeground(serial: serial, packageName: installed)
+            let launched = manager.bringForward(serial: serial, userId: 0)
+                && manager.launchUntilForeground(serial: serial, packageName: installed, userId: 0)
             await MainActor.run {
                 guard launched else {
                     self.log("\(AppCatalog.displayName(for: installed)) didn't open — tap it to try again.")
@@ -1146,7 +1214,7 @@ final class AppModel: ObservableObject {
                 // Only when the phone has no window of its own; otherwise the
                 // app is already on screen in it.
                 if headless {
-                    self.openedApp = HomeApp(packageName: installed, userId: self.activeIdentityId)
+                    self.openedApp = HomeApp(packageName: installed, userId: 0)
                     self.openScreen(forApp: true)
                 }
             }
@@ -1196,7 +1264,9 @@ final class AppModel: ObservableObject {
                 await MainActor.run { self.progressMessage = "Moving phones to the Trash…" }
                 // Only the phones, and to the Trash: the folder they live in
                 // also holds what other Android tools keep.
-                for name in manager.listAVDs() { _ = manager.deleteAVD(name: name) }
+                for name in manager.listAVDs() where manager.deleteAVD(name: name) {
+                    await MainActor.run { self.forgetProfileNames(phone: name) }
+                }
             }
             
             if removeSdk {
@@ -1434,6 +1504,7 @@ final class AppModel: ObservableObject {
                 await MainActor.run {
                     self.log(ok ? "Moved [\(name)] to the Trash."
                                : "Couldn't move [\(name)] to the Trash.")
+                    if ok { self.forgetProfileNames(phone: name) }
                     self.avds = remaining
                     self.selectedAVD = remaining.first
                     // A deleted phone's apps must not linger on the home grid as
@@ -2196,10 +2267,14 @@ struct ContentView: View {
 
                             if let boot = model.boot {
                                 BootStageView(run: boot)
-                            } else if model.phonesLoaded, model.avds.isEmpty {
+                            } else if model.homeApps.isEmpty, model.activeSerial == nil, model.avds.isEmpty {
                                 Spacer()
-                                HelloCard { showCreateSheet = true }
-                                    .padding(.horizontal, 24)
+                                // Until the first look at what exists, nothing:
+                                // neither "none" nor "no apps" is known yet.
+                                if model.phonesLoaded {
+                                    HelloCard { showCreateSheet = true }
+                                        .padding(.horizontal, 24)
+                                }
                                 Spacer()
                             } else if model.homeApps.isEmpty, model.shelves.count <= 1 {
                                 Spacer()
@@ -2912,6 +2987,7 @@ struct ProfilesAppView: View {
                 }
                 Spacer(minLength: 8)
                 Button {
+                    commit()
                     draft = user.name
                     renaming = user.userId
                 } label: {

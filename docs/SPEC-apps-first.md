@@ -80,6 +80,8 @@ with no phones and no engine; sizes read from Google's package list.
 | 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app now says "downloads about 2 GB, uses about 6 GB" and refuses below 8 GB free instead of 3. | done |
 | 14 | measured | Turning a phone off saves a 1.4 GB snapshot that the next start does not need. | open |
 | 15 | nothing taken away | All there. The "Size" preset list and the phone's own window are legacy from the emulator-frontend days and now sit under the green light and Advanced. | done |
+| 17 | messages | Which app is in front was read from the first focus line of `dumpsys window`. Once any app on the phone has stopped responding, that output opens with a copy of the screen as it was then, and andross read that moment for good: an app that would not open, or a screen that closed itself. Now only the phone's own screen is asked, as it is. | done |
+| 18 | a second copy | A profile made from outside Android's own screens counts as not set up, so Android ignored the Home key in it, and it had a lock screen that came up at every switch in front of the app asked for. andross now marks its profiles set up and without a lock screen, as the first one is. | done |
 | 16 | — | Every start forces the phone's DNS to 8.8.8.8, whatever network the Mac is on. It dates from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. Remove only after a start without it is watched resolving names. | open |
 
 ## What each piece must do to be done
@@ -87,8 +89,8 @@ with no phones and no engine; sizes read from Google's package list.
 **Home.** Shows apps, grouped under the profile that owns them. With one
 profile there is no heading. A heading has a + that offers the apps another
 profile already has. Opening an app in a profile that isn't in front brings
-that profile forward first (about a second for one that has been in front
-before, about five for one that has not); nobody "switches". Three states exist besides
+that profile forward first (measured at five to nine seconds, and more the
+first time a profile is ever opened); nobody "switches". Three states exist besides
 apps: *no Android yet* (one card: what andross is, one button), *Android but no
 apps* (one card: open the store), *starting* (the mark rising). Done when the
 ruler's clauses 1 and 3 pass and a 40-character app name, a 30-character
@@ -97,8 +99,10 @@ profile name, 30 apps and 0 apps all lay out without clipping or overlap.
 **Profiles** (dock). Lists profiles with their own names, renames them, adds
 one, erases one. Erasing says how many apps and whose logins go with it.
 Android runs one extra profile beside the first; a third is a separate one that
-andross brings forward when its app is opened. That limit is said once, when the
-third is added, and nowhere else.
+andross brings forward when its app is opened. That limit is explained once,
+when the first such profile is added; after that the page only marks such a
+profile "takes turns". Android holds four profiles on these phones, and says
+so when a fifth is asked for.
 
 **Getting Android.** One button. Terms shown, agreed by the person. No name
 asked. One line of progress in words, a percentage when there is one, details
@@ -122,7 +126,8 @@ removes only what andross put there, and phones go to the Trash.
 2. Home by profile, the Profiles page, phones into Advanced: 1, 2, 10, 11.
    Done 2026-12-25. Photographed on a phone made for the test with three
    profiles, a 30-character name, a CJK name, 31 apps and an empty profile.
-   Not looked at: a 40-character app name.
+   Not looked at: a 40-character app name. Opening an app in each kind of
+   profile and leaving it again was run in every direction.
 3. Android without Homebrew or Java (a spike first, then the build): 3, 5.
 4. One step from the card to the store, with progress in words: 4.
 5. Staying reachable: 8, 9, 14, 16.

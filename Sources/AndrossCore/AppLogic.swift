@@ -96,7 +96,9 @@ public func profileShelves(users: [EmulatorManager.AndroidUser], apps: [HomeApp]
     for app in apps where !order.contains(app.userId) { order.append(app.userId) }
     return order.map { id in
         let mine = apps.filter { $0.userId == id }
-        return ProfileShelf(userId: id, name: order.count > 1 ? mine.first?.profileName : nil, apps: mine)
+        // Apps remembered by a version that named only the second copy.
+        let name = mine.first?.profileName ?? (id == 0 ? "Personal" : nil)
+        return ProfileShelf(userId: id, name: order.count > 1 ? name : nil, apps: mine)
     }
 }
 
