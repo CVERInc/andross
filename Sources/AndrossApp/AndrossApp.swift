@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import AndrossCore
 import UniformTypeIdentifiers
+import ServiceManagement
 import Signet
 
 // The android-green / slate palette and Color(hex:) now come from Signet
@@ -49,11 +50,39 @@ final class AndrossAppDelegate: NSObject, NSApplicationDelegate {
     // quitting. stopAll() shells out to adb, so it's kept off the main
     // thread and the app waits for it via .terminateLater.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let model = AppModel.shared
+        let androidOn = model.activeSerial != nil || model.boot != nil
+        // A quit the Mac asked for, to log out, restart or shut down, is not
+        // one to hold up with a question; the explanation keeps for a quit
+        // somebody chose.
+        let bySystem = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: kAEQuitReason) != nil
+        // Said once: after that, quitting is known to mean this.
+        if androidOn, !bySystem, !UserDefaults.standard.bool(forKey: "saidQuitTurnsAndroidOff") {
+            UserDefaults.standard.set(true, forKey: "saidQuitTurnsAndroidOff")
+            let alert = NSAlert()
+            alert.messageText = "Quitting turns Android off"
+            alert.informativeText = "Notifications from your apps stop until andross is opened again. To keep them coming, close the window instead: Android stays on behind it."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Close Window")
+            if alert.runModal() != .alertFirstButtonReturn {
+                model.hideWindow()
+                return .terminateCancel
+            }
+        }
+        // From here nothing gets started, a start on open included.
+        model.quitting = true
+        // Android shuts down properly, which takes a few seconds.
+        if androidOn { model.showTurningOff() }
         DispatchQueue.global(qos: .userInitiated).async {
             _ = EmulatorManager.shared.stopAll()
-            DispatchQueue.main.async {
-                NSApp.reply(toApplicationShouldTerminate: true)
+            // Through the run loop, not the main queue: while andross waits
+            // to quit the queue is not served if the quit itself was asked
+            // for from a job on it, and the answer would never arrive.
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                MainActor.assumeIsolated { NSApp.reply(toApplicationShouldTerminate: true) }
             }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
         return .terminateLater
     }
@@ -269,6 +298,34 @@ final class AppModel: ObservableObject {
     /// Boot phones without a separate emulator window; the phone lives in
     /// the embedded Screen view instead. On by default — the phone belongs
     /// inside andross; the separate window is the opt-out.
+    /// Android is being turned off. Nothing is started meanwhile, and what
+    /// a half-down phone answers is not taken for its state.
+    @Published var stopping = false
+    /// andross is on its way out.
+    var quitting = false
+    /// What was asked for while Android was starting, to do once it is up:
+    /// the last such thing, as the person's latest word.
+    private var afterStart: (() -> Void)?
+
+    /// Turn Android off and say when it is off.
+    @discardableResult
+    private func stopAndroid() async -> Int {
+        stopping = true
+        let count = await Task.detached(priority: .userInitiated) { EmulatorManager.shared.stopAll() }.value
+        stopping = false
+        activeSerial = nil
+        return count
+    }
+
+    /// Opening andross is asking for the apps to be reachable.
+    @Published var startsAndroidOnOpen = (UserDefaults.standard.object(forKey: "startsAndroidOnOpen") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(startsAndroidOnOpen, forKey: "startsAndroidOnOpen") }
+    }
+    /// Whether macOS opens andross at login, as macOS has it.
+    @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
+    /// macOS has andross as a login item its person switched off.
+    @Published var loginNeedsApproval = SMAppService.mainApp.status == .requiresApproval
+
     @Published var headlessBoot = (UserDefaults.standard.object(forKey: "headlessBoot") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(headlessBoot, forKey: "headlessBoot") }
     }
@@ -402,7 +459,10 @@ final class AppModel: ObservableObject {
     init() {
         loadPersistedLogs()
         loadSavedIcons()
-        refreshAVDs()
+        Task {
+            await loadPhones()
+            startAndroidOnOpen()
+        }
         refreshStorageStats()
 
         // Keep the home screen in sync with reality: a phone booted from
@@ -640,6 +700,8 @@ final class AppModel: ObservableObject {
                 // half up answers every question with "nothing": no users, no
                 // apps. Taking that at face value emptied the home grid.
                 guard self.boot == nil || self.boot?.end == .up else { return }
+                // One on its way down answers the same way.
+                guard !self.stopping else { return }
                 // A name changed while this was looking: look again with it.
                 guard namesAsOf == self.namesChanged else {
                     self.refreshIdentities()
@@ -799,10 +861,17 @@ final class AppModel: ObservableObject {
     /// `work` runs as soon as Android is up, off the main actor and behind the
     /// closing animation, so the animation is never what you are waiting for.
     /// `finish` runs once both are done and gets `work`'s answer.
-    private func bootPhone(_ name: String, caption: String,
+    ///
+    /// `unasked` is a start nobody pressed for: it takes nobody away from
+    /// what they are looking at, and a failure is logged, not announced.
+    private func bootPhone(_ name: String, caption: String, unasked: Bool = false,
                            work: @escaping @Sendable (String) -> Bool = { _ in true },
                            finish: @escaping @MainActor (String, Bool) -> Void) {
-        guard boot == nil else { return }
+        guard boot == nil, !quitting else { return }
+        guard !stopping else {
+            log("Android is still turning off. Try again in a moment.")
+            return
+        }
         selectedAVD = name
         lastPhone = name
         let shown = displayName(for: name)
@@ -838,9 +907,10 @@ final class AppModel: ObservableObject {
             return
         }
         let run = BootRun(avdName: name, caption: caption)
+        afterStart = nil
         withAnimation(.easeIn(duration: 0.15)) {
             boot = run
-            activeApp = nil
+            if !unasked { activeApp = nil }
         }
 
         Task.detached(priority: .userInitiated) {
@@ -863,6 +933,10 @@ final class AppModel: ObservableObject {
                     guard self.boot?.id == run.id else { return }
                     withAnimation(.easeOut(duration: 0.15)) { self.boot = nil }
                     finish(serial, ok)
+                    // Something asked for while this was starting.
+                    let waiting = self.afterStart
+                    self.afterStart = nil
+                    waiting?()
                 }
                 return
             case .failed(let why):
@@ -874,9 +948,10 @@ final class AppModel: ObservableObject {
             await MainActor.run {
                 guard self.boot?.id == run.id else { return }
                 self.boot = nil
+                self.afterStart = nil
                 self.refreshIdentities()
                 self.log("Couldn't start [\(shown)] — \(reason)")
-                self.presentLaunchFailure(name: shown, reason: reason)
+                if !unasked { self.presentLaunchFailure(name: shown, reason: reason) }
             }
         }
     }
@@ -894,6 +969,11 @@ final class AppModel: ObservableObject {
     func bootAndLaunch(_ app: HomeApp) {
         guard let name = targetPhone else {
             activeApp = nil
+            return
+        }
+        // Android is on its way up already: the app opens when it is there.
+        if boot != nil {
+            afterStart = { self.launchApp(app) }
             return
         }
         openedApp = app
@@ -925,7 +1005,8 @@ final class AppModel: ObservableObject {
     /// if needed.
     func handleIncomingAPK(_ url: URL) {
         if boot != nil {
-            log("The phone is still starting — open \(url.lastPathComponent) again once it's up.")
+            log("Installing \(url.lastPathComponent) once Android is up.")
+            afterStart = { self.installAPK(at: url) }
             return
         }
         if activeSerial != nil {
@@ -961,6 +1042,43 @@ final class AppModel: ObservableObject {
     }
 
     /// Boot a phone, then slide into its screen.
+    /// Start Android because andross was opened, and only when there is
+    /// nothing to ask first: a phone, its Android on this Mac, room to start.
+    /// Otherwise home says Android is off, as it did before.
+    private func startAndroidOnOpen() {
+        guard startsAndroidOnOpen, boot == nil, activeSerial == nil, let name = targetPhone else { return }
+        Task.detached(priority: .userInitiated) {
+            let manager = EmulatorManager.shared
+            guard manager.runningAVDs().isEmpty,
+                  let kind = manager.systemImageSysdir(ofAVD: name).flatMap(AndrossParse.androidKind(fromSysdir:)),
+                  !manager.needsDownload(tag: kind.tag, apiLevel: kind.apiLevel),
+                  manager.availableDiskBytes() >= manager.freeBytesNeeded(toStart: name) else { return }
+            await MainActor.run {
+                guard self.boot == nil, self.activeSerial == nil, !self.isCreating else { return }
+                self.bootPhone(name, caption: "Starting Android…", unasked: true) { _, _ in }
+            }
+        }
+    }
+
+    /// Settings: have macOS open andross at login, or stop.
+    func setOpensAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            log("Opening at login couldn't be turned \(on ? "on" : "off"): \(error.localizedDescription)")
+        }
+        opensAtLogin = SMAppService.mainApp.status == .enabled
+        loginNeedsApproval = SMAppService.mainApp.status == .requiresApproval
+    }
+
+    /// The waiting screen while Android shuts down before andross quits.
+    func showTurningOff() {
+        progressMessage = "Turning Android off…"
+        progressDetail = "Apps get a moment to save what they were doing."
+        progressFraction = nil
+        isCreating = true
+    }
+
     func launchPhone(_ name: String) {
         bootPhone(name, caption: "Starting \(displayName(for: name))…") { _, _ in
             if self.headlessBoot { self.openScreen() }
@@ -1037,13 +1155,12 @@ final class AppModel: ObservableObject {
             let wasStarting = boot != nil
             log(wasStarting ? "Stopping the phone before it finishes starting…" : "Shutting down all phones…")
             boot = nil
-            Task.detached(priority: .userInitiated) {
-                let count = EmulatorManager.shared.stopAll()
-                await MainActor.run {
-                    self.log(count > 0 ? "Stopped \(count) phone(s)."
-                             : wasStarting ? "Stopped." : "No phone is running.")
-                    self.refreshIdentities()
-                }
+            afterStart = nil
+            Task {
+                let count = await self.stopAndroid()
+                self.log(count > 0 ? "Stopped \(count) phone(s)."
+                         : wasStarting ? "Stopped." : "No phone is running.")
+                self.refreshIdentities()
             }
         } else if let name = targetPhone {
             launchPhone(name)
@@ -1054,13 +1171,12 @@ final class AppModel: ObservableObject {
     }
 
     func shutDownPhone() {
+        guard !stopping else { return }
         log("Shutting the phone down…")
-        Task.detached(priority: .userInitiated) {
-            let count = EmulatorManager.shared.stopAll()
-            await MainActor.run {
-                self.log(count > 0 ? "Phone shut down." : "No phone is running.")
-                self.refreshIdentities()
-            }
+        Task {
+            let count = await self.stopAndroid()
+            self.log(count > 0 ? "Phone shut down." : "No phone is running.")
+            self.refreshIdentities()
         }
     }
 
@@ -1094,19 +1210,9 @@ final class AppModel: ObservableObject {
         
         if serial != nil {
             log("Restarting [\(displayName(for: name))] \(targetHeadless ? "inside andross" : "in its own window")…")
-            Task.detached(priority: .userInitiated) {
-                _ = EmulatorManager.shared.stopAll()
-                
-                var retries = 0
-                while EmulatorManager.shared.connectedEmulators().count > 0 && retries < 20 {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    retries += 1
-                }
-                
-                await MainActor.run {
-                    self.activeSerial = nil
-                    self.launchPhone(name)
-                }
+            Task {
+                await self.stopAndroid()
+                self.launchPhone(name)
             }
         } else {
             log("Phones will open \(targetHeadless ? "inside andross" : "in their own window").")
@@ -1289,12 +1395,8 @@ final class AppModel: ObservableObject {
             let manager = EmulatorManager.shared
             
             await MainActor.run { self.progressMessage = "Turning Android off…" }
-            _ = manager.stopAll()
-            // A phone that is still shutting down writes to its own files;
-            // they are moved only once it has let go of them.
-            for _ in 0..<40 where !manager.connectedEmulators().isEmpty {
-                try? await Task.sleep(for: .milliseconds(500))
-            }
+            // Back only once the phone has let go of its files.
+            await self.stopAndroid()
             
             var stayed: [String] = []
             if deleteAVDs {
@@ -1421,7 +1523,7 @@ final class AppModel: ObservableObject {
 
         // Terms already agreed to in this attempt are not asked again when
         // a download is tried once more.
-        var agreedTerms: [String]? = nil
+        var agreedTerms: Set<String> = []
         while true {
             progressMessage = "Asking Google what to download…"
             progressDetail = ""
@@ -1446,15 +1548,16 @@ final class AppModel: ObservableObject {
                 return false
             }
             // Room for what arrives, and for the first start that follows.
-            let needed = plan.unpackedBytes + startNeeds
+            // What an earlier try left of these files has its room already.
+            let needed = max(0, plan.unpackedBytes - manager.bytesArrived(of: plan)) + startNeeds
             let free = manager.availableDiskBytes()
             if free < needed {
                 await askOutsideJobs { self.presentDiskShortage(action: "Downloading Android and starting it", needed: needed, free: free) }
                 return false
             }
-            if agreedTerms != plan.licenses {
+            if !Set(plan.licenses).isSubset(of: agreedTerms) {
                 guard await askOutsideJobs({ self.agreesToGoogleTerms(for: plan) }) else { return false }
-                agreedTerms = plan.licenses
+                agreedTerms.formUnion(plan.licenses)
             }
 
             progressMessage = headline
@@ -1514,6 +1617,9 @@ final class AppModel: ObservableObject {
         // A new phone has to start once, and the emulator wants room for
         // that whatever else is true. Refused here with the numbers; the
         // room a download takes is added once Google has said how big it is.
+        // Whatever comes of this attempt, the next one starts from what a
+        // phone is by default: the first button promises that phone.
+        resetCreateChoices()
         let free = EmulatorManager.shared.availableDiskBytes()
         if free < startNeeds {
             presentDiskShortage(action: "Creating this phone and starting it", needed: startNeeds, free: free)
@@ -1540,7 +1646,6 @@ final class AppModel: ObservableObject {
             self.isCreating = false
             if ok {
                 self.newName = ""
-                self.resetCreateChoices()
                 self.selectedAVD = id
                 await self.loadPhones()
                 if first, type == .googlePlay, self.targetPhone == id { self.openAppSource() }
@@ -1638,12 +1743,10 @@ final class AppModel: ObservableObject {
             log("Moving [\(shown)] to the Trash…")
             Task.detached(priority: .userInitiated) {
                 // Shut down first: a running phone holds its .avd files open, so
-                // they can't be trashed cleanly out from under it.
-                _ = EmulatorManager.shared.stopAll()
-                var retries = 0
-                while EmulatorManager.shared.connectedEmulators().count > 0 && retries < 20 {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    retries += 1
+                // they can't be trashed cleanly out from under it. Only this
+                // phone: another that is on has nothing to do with it.
+                if EmulatorManager.shared.runningAVDs().contains(where: { $0.avdName == name }) {
+                    await self.stopAndroid()
                 }
                 let ok = EmulatorManager.shared.deleteAVD(name: name)
                 // Read the list back here, synchronously, so the ghost-cache
@@ -2452,7 +2555,7 @@ struct ContentView: View {
                                 dockIcon(title: "Android", icon: "iphone", showLabel: dockHovering) {
                                     model.openPhone()
                                 }
-                                .disabled(model.boot != nil)
+                                .disabled(model.boot != nil || model.stopping)
                                 dockIcon(title: "Profiles", icon: "person.2", showLabel: dockHovering) {
                                     withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .profiles }
                                 }
@@ -2664,6 +2767,7 @@ struct ContentView: View {
     /// that it is off, or which one it is when there are several.
     private var homeStatus: String? {
         let several = model.avds.count > 1
+        if model.stopping { return "Android is turning off…" }
         if model.activeSerial != nil { return several ? model.activeDisplayName : nil }
         guard !model.homeApps.isEmpty else { return nil }
         let name = several ? model.targetPhone.map(model.displayName) : nil
@@ -3012,7 +3116,7 @@ struct DevicesAppView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 // One phone at a time: everything follows the one that is on.
-                                .disabled(model.boot != nil || !model.runningAVDNames.isEmpty)
+                                .disabled(model.boot != nil || model.stopping || !model.runningAVDNames.isEmpty)
                                 .help(model.runningAVDNames.isEmpty ? "Start this phone" : "Shut down the running phone first")
                             }
 
@@ -3273,6 +3377,14 @@ struct SettingsAppView: View {
                 prefToggle("Show Android notifications on this Mac",
                            "For the apps on your home screen, while the phone is on.",
                            $model.macNotifications)
+                prefToggle("Start Android when andross opens",
+                           "So notifications arrive without opening an app first.",
+                           $model.startsAndroidOnOpen)
+                prefToggle("Open andross at login",
+                           model.loginNeedsApproval
+                               ? "Switched off in System Settings → General → Login Items. Allow andross there."
+                               : "With the one above, Android is on whenever this Mac is.",
+                           Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
             }
 
             SettingsCard(title: "Storage") {

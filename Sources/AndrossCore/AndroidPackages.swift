@@ -410,6 +410,17 @@ extension EmulatorManager {
     /// earlier version used is one other tools keep Android in too.
     public var androidIsOwn: Bool { androidHome == Self.ownAndroidHome }
 
+    /// How much of a plan's files an earlier try already brought, and so
+    /// already holds the room for.
+    public func bytesArrived(of plan: AndroidDownloadPlan) -> Int64 {
+        let incoming = URL(fileURLWithPath: androidHome).appendingPathComponent(".incoming")
+        return plan.items.reduce(0) { sum, item in
+            let path = incoming.appendingPathComponent(item.package.file).path
+            let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0
+            return sum + min(size, item.package.size)
+        }
+    }
+
     /// Take away the Android andross downloaded, and its folder when nothing
     /// else is left in it. Only in andross's own folder: elsewhere there is
     /// no telling what is whose.

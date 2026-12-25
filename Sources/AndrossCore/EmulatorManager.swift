@@ -39,6 +39,32 @@ public final class EmulatorManager: Sendable {
     private let liveProcessesLock = NSLock()
     nonisolated(unsafe) private var _liveProcesses: [Process] = []
 
+    /// The spawned emulators whose Android came up, by process id. One of
+    /// these that adb no longer lists is shutting down, not starting.
+    nonisolated(unsafe) private var _cameUp: Set<Int32> = []
+    /// One stop at a time: a second one waits for the first to be done,
+    /// and so never ends a phone that is halfway through shutting down.
+    private let stopLock = NSLock()
+
+    private func spawnedRunning() -> [Process] {
+        liveProcessesLock.lock()
+        defer { liveProcessesLock.unlock() }
+        _liveProcesses = ProcessRegistry.pruned(_liveProcesses)
+        return _liveProcesses
+    }
+
+    private func noteCameUp(_ pid: Int32) {
+        liveProcessesLock.lock()
+        defer { liveProcessesLock.unlock() }
+        _cameUp = _cameUp.intersection(_liveProcesses.map(\.processIdentifier)).union([pid])
+    }
+
+    private func cameUp(_ process: Process) -> Bool {
+        liveProcessesLock.lock()
+        defer { liveProcessesLock.unlock() }
+        return _cameUp.contains(process.processIdentifier)
+    }
+
     private func registerSpawned(_ process: Process) {
         liveProcessesLock.lock()
         defer { liveProcessesLock.unlock() }
@@ -147,8 +173,8 @@ public final class EmulatorManager: Sendable {
 
     /// Run an adb command pinned to a specific device serial.
     @discardableResult
-    func adb(_ serial: String, _ args: [String], stdin: String? = nil) -> Shell.Result {
-        Shell.run([adbPath, "-s", serial] + args, stdin: stdin)
+    func adb(_ serial: String, _ args: [String], stdin: String? = nil, timeout: TimeInterval? = nil) -> Shell.Result {
+        Shell.run([adbPath, "-s", serial] + args, stdin: stdin, timeout: timeout)
     }
 
     // MARK: - AVD lifecycle
@@ -359,6 +385,9 @@ public final class EmulatorManager: Sendable {
         guard emulatorInstalled else { return nil }
 
         var args = ["-avd", name, "-gpu", "host", "-memory", "2048", "-dns-server", "8.8.8.8"]
+        // Fresh, and with no copy of its memory kept on the way down; see
+        // "Saved starts".
+        args.append(savedStartArgument(forPhone: name))
         if headless {
             // No window and no boot animation, but keep audio: the embedded
             // screen streams the phone's sound over scrcpy, and `-no-audio`
@@ -403,6 +432,7 @@ public final class EmulatorManager: Sendable {
             return nil
         }
         registerSpawned(process)
+        observation.pid = process.processIdentifier
 
         // If an Aurora Store APK is pending for THIS AVD, install it once this
         // AVD (not whichever emulator happens to boot first) has booted.
@@ -436,6 +466,7 @@ public final class EmulatorManager: Sendable {
                 let remaining = max(Int(deadline.timeIntervalSinceNow), 10)
                 if waitForBoot(serial: serial, timeoutSeconds: remaining,
                                isAlive: { !observation.hasExited }) {
+                    noteCameUp(observation.pid)
                     return .booted(serial)
                 }
                 return observation.hasExited
@@ -452,22 +483,130 @@ public final class EmulatorManager: Sendable {
         return .timedOut
     }
 
-    /// Gracefully terminate all running emulator instances.
+    /// Turn every phone off.
     ///
-    /// Asks every adb-visible emulator to quit (`emu kill`), then also
-    /// terminates any emulator process we spawned that is still booting and so
-    /// hasn't registered with adb yet — without this an in-flight boot would
-    /// survive a "stop" as an orphan. The two sets overlap for booted devices;
-    /// a doubled terminate on an already-quitting process is harmless.
-    /// - Returns: Number of adb-visible emulators that were asked to shut down.
+    /// A phone that is up is asked to shut itself down, as holding its power
+    /// button would, and given `patience` seconds to do it. Ending the
+    /// emulator instead (`emu kill`) is pulling the plug: seen 2026-12-25, a
+    /// file written a second before came back empty, where one written
+    /// before a shutdown came back whole. The shutdown took 5 s, the plug 3.
+    ///
+    /// Whatever is left after that is ended: a phone that would not shut
+    /// down, and one still starting, which adb cannot see yet and which
+    /// would otherwise outlive the stop. Only what was there when the stop
+    /// began is touched, so a phone started meanwhile is left alone.
+    /// - Returns: Number of adb-visible emulators that were turned off.
     @discardableResult
-    public func stopAll() -> Int {
+    public func stopAll(patience: TimeInterval = 20) -> Int {
+        stopLock.lock()
+        defer { stopLock.unlock() }
+        let processes = spawnedRunning()
         let serials = connectedEmulators()
-        for serial in serials {
-            adb(serial, ["emu", "kill"])
+        // Asked with a limit of its own: a phone that is wedged can leave
+        // the request hanging, and the stop must still end.
+        let asked = serials.filter { adb($0, ["shell", "reboot", "-p"], timeout: 5).ok }
+        // adb drops a phone before Android has finished writing its storage
+        // out. One that came up and is no longer listed is in that stretch:
+        // shut down from inside Android, most likely.
+        let leaving = processes.filter { cameUp($0) }
+        if !asked.isEmpty || (serials.isEmpty && !leaving.isEmpty) {
+            let deadline = Date().addingTimeInterval(patience)
+            while Date() < deadline {
+                let waited = asked.isEmpty ? leaving : processes
+                if !waited.contains(where: \.isRunning),
+                   Set(connectedEmulators()).isDisjoint(with: serials),
+                   !asked.contains(where: consoleAnswers) { break }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
         }
-        terminateSpawnedProcesses()
+        for serial in connectedEmulators() where serials.contains(serial) {
+            adb(serial, ["emu", "kill"], timeout: 5)
+        }
+        ProcessRegistry.terminateRunning(processes)
+        removeSpentSavedStarts()
         return serials.count
+    }
+
+    /// Whether the emulator behind `emulator-5554` is still there, by the
+    /// port its name carries. It tells for a phone this andross did not
+    /// start, whose process it has no handle on.
+    private func consoleAnswers(_ serial: String) -> Bool {
+        guard let port = serial.split(separator: "-").last.flatMap({ Int($0) }) else { return false }
+        return Shell.run(["/usr/bin/nc", "-z", "-G", "1", "127.0.0.1", "\(port)"], timeout: 3).ok
+    }
+
+    // MARK: - Saved starts
+    //
+    // The emulator can keep a copy of a phone's memory when it is ended
+    // ("default_boot") and start from it next time. Seen 2026-12-25:
+    // - It starts in 3 to 5 s where a fresh start takes 12 to 13, and takes
+    //   1.6 to 2.5 GB a phone.
+    // - What Android had not yet written to its storage when the copy was
+    //   made is in the copy only.
+    // - Started from a copy older than its storage, a phone is back at the
+    //   moment the copy was made: files written since were gone for good.
+    // - A copy made as Android shuts down is of a phone that is off; started
+    //   from it, the phone never came up.
+    // So a phone that shuts down properly cannot keep one. andross makes
+    // none. One it finds — left by an earlier andross or by another tool — is
+    // started from once, without making another, so that what was only in
+    // it reaches the storage; then it is removed, before anything can start
+    // from it again.
+
+    private func savedStart(ofPhone name: String) -> URL {
+        phonesFolder.appendingPathComponent("\(name).avd/snapshots/default_boot")
+    }
+
+    private static let usedMark = "started-from-by-andross"
+
+    /// How to start this phone: fresh, or from the copy it has, one last time.
+    func savedStartArgument(forPhone name: String) -> String {
+        let fm = FileManager.default
+        let saved = savedStart(ofPhone: name)
+        let made = (try? fm.attributesOfItem(atPath: saved.appendingPathComponent("snapshot.pb").path))?[.modificationDate] as? Date
+        guard let made else { return "-no-snapshot" }
+        let mark = saved.appendingPathComponent(Self.usedMark)
+        let used = (try? fm.attributesOfItem(atPath: mark.path))?[.modificationDate] as? Date
+        // Used already, unless the copy is newer than the mark by more than
+        // a start takes: then another tool has made a new one since.
+        if let used, made.timeIntervalSince(used) < 120 {
+            removeSavedStart(ofPhone: name)
+            return "-no-snapshot"
+        }
+        guard fm.createFile(atPath: mark.path, contents: Data()) else {
+            // No way to remember having used it: better not to use it.
+            removeSavedStart(ofPhone: name)
+            return "-no-snapshot"
+        }
+        return "-no-snapshot-save"
+    }
+
+    /// Remove the copies that have been started from, of phones that are off.
+    private func removeSpentSavedStarts() {
+        let on = Set(runningAVDs().map(\.avdName))
+        for name in listAVDs() where !on.contains(name) {
+            let mark = savedStart(ofPhone: name).appendingPathComponent(Self.usedMark)
+            if FileManager.default.fileExists(atPath: mark.path) { removeSavedStart(ofPhone: name) }
+        }
+    }
+
+    /// Remove a phone's saved start.
+    /// - Returns: the bytes given back.
+    @discardableResult
+    public func removeSavedStart(ofPhone name: String) -> Int64 {
+        let fm = FileManager.default
+        let folder = phonesFolder.appendingPathComponent("\(name).avd/snapshots")
+        let saved = folder.appendingPathComponent("default_boot")
+        guard fm.fileExists(atPath: saved.path) else { return 0 }
+        let size = (fm.enumerator(at: saved, includingPropertiesForKeys: [.fileSizeKey])?
+            .compactMap { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } }
+            .reduce(0, +)).map(Int64.init) ?? 0
+        guard (try? fm.removeItem(at: saved)) != nil else { return 0 }
+        // The folder holds an index of what was in it; with nothing else
+        // saved there it goes too.
+        let rest = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0 != ".DS_Store" }
+        if rest.allSatisfy({ $0.hasSuffix(".pb") }) { try? fm.removeItem(at: folder) }
+        return size
     }
 
     /// Move a virtual device to the Trash — recoverable, unlike `avdmanager
@@ -710,6 +849,8 @@ public enum LaunchOutcome: Sendable, Equatable {
 /// thread while the launch-watcher reads from another, so every access is
 /// lock-guarded — hence `@unchecked Sendable`.
 public final class LaunchObservation: @unchecked Sendable {
+    /// The emulator this watches. Set once, before anything else reads it.
+    nonisolated(unsafe) var pid: Int32 = 0
     private let lock = NSLock()
     private var _stderr = Data()
     private var _exited = false

@@ -58,13 +58,15 @@ launch macOS may warn it is unsigned — right-click → Open.
   app another profile already has, with its own login. On a Mac with no Android
   yet, home is where you start. Drop an `.apk` anywhere in the window to install.
   Closing the window leaves Android on, so notifications keep coming; click the
-  Dock icon to get it back. Quitting andross (⌘Q) turns it off.
+  Dock icon to get it back. Quitting andross (⌘Q) turns it off, properly shut
+  down, and opening andross turns it on again.
 * **Android** (dock) — Android's own screen; starts it if it is off.
 * **Profiles** (dock) — add a profile, give any of them the name you know it
   by, or erase one.
 * **Play Store** (dock) — get more apps. A phone without Google opens the store
   it has instead, or asks for an `.apk` file.
-* **Settings** (dock) — show the phone's notifications on the Mac, and see the
+* **Settings** (dock) — show the phone's notifications on the Mac, open andross at
+  login, and see the
   space phones take. **Advanced** holds the rest: the phones themselves (add,
   start, shut down, delete), window preferences, installed Android versions,
   recent activity, and an uninstaller that removes what andross downloaded.

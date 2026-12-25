@@ -210,7 +210,7 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
             guard phone == nil || phone == model.activeDeviceName,
                   let app = app(for: packageName, userId) else { return }
             model.launchApp(app)
-        } else if let phone, phone == model.targetPhone, model.boot == nil,
+        } else if let phone, phone == model.targetPhone,
                   let app = model.cachedApps.first(where: { $0.packageName == packageName && $0.userId == userId }) {
             model.bootAndLaunch(app)
         }
