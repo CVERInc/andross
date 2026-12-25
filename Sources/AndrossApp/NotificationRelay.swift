@@ -47,6 +47,9 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
         }
         self.feed = feed
         feed.start()
+        // Ask now, while someone is looking at andross, so the first message
+        // isn't the one that gets lost behind the question.
+        Task { _ = await isAllowed() }
     }
 
     @objc private func macDidWake() {
@@ -135,7 +138,7 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
         return app.profileName.map { "\(name) · \($0)" } ?? name
     }
 
-    /// Asks the first time there is something to show, not at launch.
+    /// macOS asks the person once; afterwards this just reports the answer.
     private func isAllowed() async -> Bool {
         let allowed = (try? await UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound])) ?? false

@@ -161,6 +161,17 @@ expectEqual(digest(Array(burst.prefix(2)) + [burst[0]]), [.single(burst[1]), .si
 expectEqual(digest(Array(burst.prefix(3)) + [NotificationPost(key: "p", packageName: "a", userId: 11)]).count, 4,
             "two copies of one app are never counted together")
 
+// MARK: home watch
+
+func closes(forApp: Bool, _ seen: [String?]) -> [Bool] {
+    var watch = HomeWatch(openedForApp: forApp)
+    return seen.map { watch.shouldClose(foreground: $0, launcher: "home") }
+}
+expectEqual(closes(forApp: false, ["home", "home", "store", "home"]), [false, false, false, false],
+            "a phone opened for itself may stay on Android's home screen")
+expectEqual(closes(forApp: true, ["home", nil, "app", nil, "home"]), [false, false, false, false, true],
+            "a slow app is waited for; leaving it returns to andross")
+
 // MARK: logo motion
 
 let climb = stride(from: 1.3, through: 240, by: 0.5).map { LogoMotion.starting(after: $0) }

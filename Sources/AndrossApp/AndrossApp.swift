@@ -240,8 +240,15 @@ final class AppModel: ObservableObject {
     @Published var activeApp: ActiveApp? = nil {
         // Leaving the screen drops any lingering bloom so re-entering starts as
         // the bare notch, never a bar already laid over the phone's status row.
-        didSet { if activeApp != .screen && islandExpanded { islandExpanded = false } }
+        didSet {
+            guard activeApp != .screen else { return }
+            if islandExpanded { islandExpanded = false }
+            screenIsForApp = false
+        }
     }
+
+    /// The screen was opened by tapping an app, not to use the phone itself.
+    private(set) var screenIsForApp = false
 
     /// The island's bloom, driven from `ChipHostView`'s tracking area rather
     /// than a SwiftUI hover: idle, the host hit-tests through the island (every
@@ -711,7 +718,7 @@ final class AppModel: ObservableObject {
             if !launched {
                 self.log("\(appName) didn't open — tap it again.")
             } else if self.headlessBoot {
-                self.openScreen()
+                self.openScreen(forApp: true)
             }
         })
     }
@@ -742,7 +749,8 @@ final class AppModel: ObservableObject {
     /// Android's own home screen — rather than refusing when no app is in the
     /// foreground. (The thin-shell-as-launcher idea returns once there are apps
     /// to launch into; an empty phone has nothing to shell over.)
-    func openScreen() {
+    func openScreen(forApp: Bool = false) {
+        screenIsForApp = forApp
         guard activeSerial != nil else { return }
         withAnimation(.easeIn(duration: 0.15)) { activeApp = .screen }
     }
@@ -844,7 +852,7 @@ final class AppModel: ObservableObject {
         }
         // With no separate emulator window, follow the app onto the screen.
         if headlessBoot {
-            withAnimation(.easeIn(duration: 0.15)) { activeApp = .screen }
+            openScreen(forApp: true)
         }
     }
 
@@ -900,7 +908,7 @@ final class AppModel: ObservableObject {
                 // Only when the phone has no window of its own; otherwise the
                 // app is already on screen in it.
                 if headless {
-                    withAnimation(.easeIn(duration: 0.15)) { self.activeApp = .screen }
+                    self.openScreen(forApp: true)
                 }
             }
         }

@@ -8,6 +8,24 @@ import Foundation
 // `streamScreen`); `captureScreen` remains for one-shot grabs. A future
 // h264 scrcpy-style encoder could cut bandwidth without changing this API.
 
+/// Decides when the phone's screen should give way to andross's own home.
+///
+/// Going back to Android's home screen ends the visit only if the visit was for
+/// an app that did open. Someone who opened the phone itself may stay there:
+/// the Play Store and Android's settings are reached no other way.
+public struct HomeWatch: Sendable {
+    private let openedForApp: Bool
+    private var sawApp = false
+
+    public init(openedForApp: Bool) { self.openedForApp = openedForApp }
+
+    public mutating func shouldClose(foreground: String?, launcher: String) -> Bool {
+        guard let foreground else { return false }
+        if foreground != launcher { sawApp = true }
+        return openedForApp && sawApp && foreground == launcher
+    }
+}
+
 extension EmulatorManager {
     /// Each display has its own mCurrentFocus line, and one without a window says
     /// `null` — often the first. Only a line naming a window is an answer.

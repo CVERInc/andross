@@ -403,9 +403,9 @@ struct ScreenAppView: View {
 
     // MARK: - Streaming lifecycle
 
-    /// Every few seconds it checks the foreground app: the moment Android
-    /// lands on its own launcher, the thin shell takes over again (the
-    /// Android desktop is never shown). Time-driven, not frame-count-driven
+    /// Meanwhile a watcher checks the foreground app: an app opened from
+    /// andross and then left returns you to andross (see `HomeWatch`).
+    /// Time-driven, not frame-count-driven
     /// — real streaming can run at 30-60fps, unlike the old ~2fps poll.
     private func streamScreen() async {
         guard let serial = model.activeSerial else { return }
@@ -486,8 +486,25 @@ struct ScreenAppView: View {
             newClient.stop()
         }
 
-        let foregroundCheckInterval: TimeInterval = 2
-        var lastForegroundCheck = Date()
+        // On its own clock: a still picture sends no frames, and Android's home
+        // screen is mostly still.
+        let watcher = Task {
+            guard let launcher, model.screenIsForApp else { return }
+            var homeWatch = HomeWatch(openedForApp: true)
+            while true {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                let foreground = await Task.detached(priority: .userInitiated) {
+                    EmulatorManager.shared.foregroundPackage(serial: serial)
+                }.value
+                guard !Task.isCancelled else { return }
+                if homeWatch.shouldClose(foreground: foreground, launcher: launcher) {
+                    withAnimation(.easeOut(duration: 0.15)) { model.activeApp = nil }
+                    return
+                }
+            }
+        }
+        defer { watcher.cancel() }
 
         for await event in stream {
             if Task.isCancelled { break }
@@ -508,19 +525,6 @@ struct ScreenAppView: View {
                 } else {
                     displayView.enqueue(frame: frame.data, isKeyFrame: frame.isKeyFrame)
                 }
-            }
-
-            guard let launcher, Date().timeIntervalSince(lastForegroundCheck) >= foregroundCheckInterval else { continue }
-            lastForegroundCheck = Date()
-            let foreground = await Task.detached(priority: .userInitiated) {
-                EmulatorManager.shared.foregroundPackage(serial: serial)
-            }.value
-            if !Task.isCancelled, foreground == launcher {
-                isStreaming = false
-                withAnimation(.easeOut(duration: 0.15)) {
-                    model.activeApp = nil
-                }
-                return
             }
         }
         isStreaming = false
