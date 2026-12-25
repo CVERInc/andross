@@ -156,8 +156,11 @@ final class AppModel: ObservableObject {
     @Published var logs: [String] = []
     @Published var isCreating = false
     @Published var progressMessage = ""
+    /// What is happening right now under `progressMessage`, in a sentence.
+    @Published var progressDetail = ""
+    /// How far a download has come, 0 to 1; nil when nothing is being counted.
+    @Published var progressFraction: Double?
     @Published var isDragging = false
-    @Published var depStatus = (brew: true, java: true, sdk: true)
     
     // Identity (Tank) Management State
     @Published var identities: [EmulatorManager.AndroidUser] = []
@@ -241,13 +244,15 @@ final class AppModel: ObservableObject {
     // left. Refreshed when the create sheet appears.
     @Published var installedImageLevels: Set<Int> = []
     @Published var freeDiskBytes: Int64 = .max
+    /// What Google's list says the chosen Android downloads, once it has
+    /// answered; `choice` says which choice the number is for.
+    @Published var plannedDownload: (choice: String, bytes: Int64)?
     
     // Clean uninstallation configuration. Destructive boxes start unchecked —
     // an uninstall panel shouldn't sit pre-armed to erase every phone.
     @Published var showUninstallSheet = false
     @Published var uninstallDeleteAVDs = false
     @Published var uninstallSdk = false
-    @Published var uninstallJava = false
     @Published var uninstallTemp = false
     
     // Desktop layout state — system surfaces live in the dock; the home
@@ -396,7 +401,6 @@ final class AppModel: ObservableObject {
         loadPersistedLogs()
         loadSavedIcons()
         refreshAVDs()
-        checkDependencies()
         refreshStorageStats()
 
         // Keep the home screen in sync with reality: a phone booted from
@@ -447,10 +451,6 @@ final class AppModel: ObservableObject {
     /// Display name of the running phone (activeDeviceName holds the id).
     var activeDisplayName: String { displayName(for: activeDeviceName) }
 
-    func checkDependencies() {
-        depStatus = EmulatorManager.shared.checkStatus()
-    }
-    
     func log(_ message: String, transient: Bool = false) {
         logBuffer.append(message, transient: transient)
         logs = logBuffer.lines
@@ -788,18 +788,32 @@ final class AppModel: ObservableObject {
         lastPhone = name
         let shown = displayName(for: name)
 
-        // The emulator FATALs on boot below ~2 GB free. Catch it here with a
-        // readable number instead of a silent, windowless non-start.
+        // A phone whose Android is not on this Mac: one made elsewhere, or
+        // kept when Android was removed. Starting it is how Android comes back.
+        if let kind = EmulatorManager.shared.systemImageSysdir(ofAVD: name).flatMap(AndrossParse.androidKind(fromSysdir:)),
+           EmulatorManager.shared.needsDownload(tag: kind.tag, apiLevel: kind.apiLevel) {
+            Task {
+                if await self.obtainAndroid(tag: kind.tag, apiLevel: kind.apiLevel, for: "Starting [\(shown)]…") {
+                    self.bootPhone(name, caption: caption, work: work, finish: finish)
+                }
+            }
+            return
+        }
+
+        // The emulator refuses to start without room: a little for a phone
+        // that has run, a great deal the first time. Said here with the
+        // numbers, not found as a phone that never appears.
         let free = EmulatorManager.shared.availableDiskBytes()
-        if free < EmulatorManager.minBootFreeBytes {
-            presentDiskShortage(action: "Starting a phone", needed: EmulatorManager.minBootFreeBytes, free: free)
+        let needed = EmulatorManager.shared.freeBytesNeeded(toStart: name)
+        if free < needed {
+            presentDiskShortage(action: needed > EmulatorManager.minBootFreeBytes ? "Starting a phone for the first time" : "Starting a phone",
+                                needed: needed, free: free)
             return
         }
 
         log("Starting [\(shown)]…")
         guard let observation = EmulatorManager.shared.startAVDObserved(name: name, headless: headlessBoot) else {
-            presentLaunchFailure(name: shown,
-                                 reason: "Android isn't installed yet — create a phone to download it.")
+            presentLaunchFailure(name: shown, reason: "Android isn't on this Mac, and this phone doesn't say which one it needs.")
             return
         }
         let run = BootRun(avdName: name, caption: caption)
@@ -1242,11 +1256,12 @@ final class AppModel: ObservableObject {
     
     func runCleanUninstall() {
         progressMessage = "Uninstalling…"
+        progressDetail = ""
+        progressFraction = nil
         isCreating = true
         
         let deleteAVDs = uninstallDeleteAVDs
         let removeSdk = uninstallSdk
-        let removeJava = uninstallJava
         let removeTemp = uninstallTemp
         
         Task.detached(priority: .userInitiated) {
@@ -1260,30 +1275,25 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(500))
             }
             
+            var stayed: [String] = []
             if deleteAVDs {
                 await MainActor.run { self.progressMessage = "Moving phones to the Trash…" }
                 // Only the phones, and to the Trash: the folder they live in
                 // also holds what other Android tools keep.
-                for name in manager.listAVDs() where manager.deleteAVD(name: name) {
-                    await MainActor.run { self.forgetProfileNames(phone: name) }
+                for name in manager.listAVDs() {
+                    if manager.deleteAVD(name: name) {
+                        await MainActor.run { self.forgetProfileNames(phone: name) }
+                    } else {
+                        stayed.append(await MainActor.run { self.displayName(for: name) })
+                    }
                 }
             }
             
             if removeSdk {
                 await MainActor.run { self.progressMessage = "Removing Android…" }
-                _ = manager.uninstallSdk { line, transient in
-                    Task { @MainActor in
-                        self.log("· " + line, transient: transient)
-                    }
-                }
-            }
-            
-            if removeJava {
-                await MainActor.run { self.progressMessage = "Removing Java…" }
-                _ = manager.uninstallJava { line, transient in
-                    Task { @MainActor in
-                        self.log("· " + line, transient: transient)
-                    }
+                if !manager.removeAndroid() {
+                    stayed.append("Android")
+                    await MainActor.run { self.log("Some of Android couldn't be removed.") }
                 }
             }
             
@@ -1298,9 +1308,15 @@ final class AppModel: ObservableObject {
                 self.refreshAVDs()
                 
                 let alert = NSAlert()
-                alert.messageText = "Uninstall Complete"
-                alert.informativeText = "Selected components have been removed. You can now drag andross.app to the Trash to complete uninstallation."
-                alert.alertStyle = .informational
+                if stayed.isEmpty {
+                    alert.messageText = "Uninstall Complete"
+                    alert.informativeText = "What you selected has been removed. Drag andross to the Trash to finish."
+                    alert.alertStyle = .informational
+                } else {
+                    alert.messageText = "Not everything could be removed"
+                    alert.informativeText = "Still on this Mac: \(stayed.joined(separator: ", ")). Something may have them open; restart the Mac and try again."
+                    alert.alertStyle = .warning
+                }
                 alert.addButton(withTitle: "OK")
                 alert.runModal()
             }
@@ -1309,56 +1325,115 @@ final class AppModel: ObservableObject {
     
     // MARK: - AVD Lifecycle
     
-    func fixDependencies() {
-        progressMessage = "Installing what's missing…"
-        isCreating = true
-        
-        Task.detached(priority: .userInitiated) {
-            let manager = EmulatorManager.shared
-            let status = manager.checkStatus()
-            
-            if !status.java {
-                await MainActor.run { self.progressMessage = "Installing Java…" }
-                _ = manager.installJava { line, transient in
-                    Task { @MainActor in
-                        self.log("· " + line, transient: transient)
-                    }
+    /// Android is Google's, under Google's terms. The person agrees to them;
+    /// andross does not agree on their behalf.
+    private func agreesToGoogleTerms(for plan: AndroidDownloadPlan) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Android comes from Google"
+        alert.informativeText = "andross downloads \(humanBytes(plan.totalBytes)) of Android from Google onto this Mac. By continuing you agree to Google's terms for it, which follow."
+        // The terms themselves, as Google's list gives them for exactly what
+        // is about to be downloaded — not a link to a page that may differ.
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 460, height: 240)
+        scroll.borderType = .bezelBorder
+        if let text = scroll.documentView as? NSTextView {
+            text.string = plan.licenses.joined(separator: "\n\n\n")
+            text.isEditable = false
+            text.font = .systemFont(ofSize: 11)
+            text.textContainerInset = NSSize(width: 6, height: 6)
+        }
+        alert.accessoryView = scroll
+        // Terms are read from the top. The text is laid out as it comes
+        // into view, and the dialog settles its size after this returns, so
+        // the place is set once it is on screen.
+        if let text = scroll.documentView as? NSTextView {
+            nonisolated(unsafe) let view = text
+            RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                MainActor.assumeIsolated {
+                    if let container = view.textContainer { view.layoutManager?.ensureLayout(for: container) }
+                    view.scrollToBeginningOfDocument(nil)
                 }
             }
-            
-            if !status.sdk {
-                await MainActor.run { self.progressMessage = "Installing Android…" }
-                _ = manager.installSdk { line, transient in
-                    Task { @MainActor in
-                        self.log("· " + line, transient: transient)
-                    }
-                }
-            }
-            
-            await MainActor.run {
-                self.checkDependencies()
-                self.isCreating = false
+        }
+        alert.addButton(withTitle: "Agree and Download")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func presentNoDownload(_ text: String) {
+        let alert = NSAlert()
+        alert.messageText = "Android can't be downloaded right now"
+        alert.informativeText = text
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    /// Run a dialog from the run loop itself. One opened from inside a main
+    /// actor job holds up every other such job until it is answered —
+    /// notifications included — and terms can take a while to read.
+    private func askOutsideJobs<Answer: Sendable>(_ ask: @escaping @MainActor () -> Answer) async -> Answer {
+        await withCheckedContinuation { continuation in
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { continuation.resume(returning: ask()) }
             }
         }
     }
-    
-    /// Android is Google's, under Google's terms. The person agrees to them;
-    /// andross does not agree on their behalf.
-    private func agreesToGoogleTerms() -> Bool {
-        while true {
-            let alert = NSAlert()
-            alert.messageText = "Android comes from Google"
-            alert.informativeText = "andross downloads Android from Google onto this Mac. By continuing you agree to Google's terms for it."
-            alert.addButton(withTitle: "Agree and Download")
-            alert.addButton(withTitle: "Read the Terms")
-            alert.addButton(withTitle: "Cancel")
-            switch alert.runModal() {
-            case .alertFirstButtonReturn: return true
-            case .alertSecondButtonReturn:
-                NSWorkspace.shared.open(URL(string: "https://developer.android.com/studio/terms")!)
-            default: return false
-            }
+
+    /// Make sure this kind of Android is on the Mac, downloading what is
+    /// missing: Google's list says what, how big and under which terms; the
+    /// person agrees; the waiting screen counts it in. False when it is not
+    /// there at the end, and the person has been told why.
+    private func obtainAndroid(tag: String, apiLevel: Int, for headline: String) async -> Bool {
+        let manager = EmulatorManager.shared
+        guard manager.needsDownload(tag: tag, apiLevel: apiLevel) else { return true }
+        guard !isCreating else { return false }
+        progressMessage = "Asking Google what to download…"
+        progressDetail = ""
+        progressFraction = nil
+        isCreating = true
+        defer { isCreating = false }
+
+        let plan: AndroidDownloadPlan
+        switch await manager.downloadPlan(tag: tag, apiLevel: apiLevel) {
+        case .plan(let found): plan = found
+        case .unreachable:
+            await askOutsideJobs { self.presentNoDownload("Google's download server didn't answer. Check the network connection and try again.") }
+            return false
+        case .notOffered:
+            await askOutsideJobs { self.presentNoDownload("Google isn't offering this version of Android at the moment. Try another one.") }
+            return false
         }
+        if plan.replaces("emulator"), manager.emulatorInstalled, activeSerial != nil {
+            await askOutsideJobs { self.presentNoDownload("This version needs a newer copy of what runs Android, and that can't be swapped while Android is on. Turn Android off and try again.") }
+            return false
+        }
+        // Room for what arrives, and for the first start that follows.
+        let needed = plan.unpackedBytes + EmulatorManager.firstStartFreeBytes
+        let free = manager.availableDiskBytes()
+        if free < needed {
+            await askOutsideJobs { self.presentDiskShortage(action: "Downloading Android and starting it", needed: needed, free: free) }
+            return false
+        }
+        guard await askOutsideJobs({ self.agreesToGoogleTerms(for: plan) }) else { return false }
+
+        progressMessage = headline
+        let failure = await manager.download(plan, onDownload: { done, total in
+            Task { @MainActor in
+                self.progressFraction = total > 0 ? Double(done) / Double(total) : nil
+                self.progressDetail = "Downloading Android: \(humanBytes(done)) of \(humanBytes(total))"
+            }
+        }, onProgress: { progress, transient in
+            Task { @MainActor in
+                self.log(progress, transient: transient)
+                self.progressDetail = progress
+                self.progressFraction = nil
+            }
+        })
+        if let failure {
+            await askOutsideJobs { self.presentNoDownload(failure.sentence) }
+        }
+        return failure == nil
     }
 
     func createNewPhone() {
@@ -1373,40 +1448,40 @@ final class AppModel: ObservableObject {
         let profileVal = newProfile
         let apiVal = newAPILevel
 
-        // Space preflight: a fresh version needs room to download and unpack; an already-
-        // installed one just needs boot headroom. Refuse up front with real
-        // numbers rather than failing deep inside the download.
         let type = EmulatorManager.SystemType(rawValue: typeVal) ?? .googlePlay
-        let needsDownload = !EmulatorManager.shared.installedImageAPILevels(type: type).contains(apiVal)
-        let required = needsDownload ? EmulatorManager.approxSystemImageBytes : EmulatorManager.minBootFreeBytes
+        let profile = EmulatorManager.DeviceProfile(rawValue: profileVal) ?? .phonePortrait
+
+        // A new phone has to start once, and the emulator wants room for
+        // that whatever else is true. Refused here with the numbers; the
+        // room a download takes is added once Google has said how big it is.
         let free = EmulatorManager.shared.availableDiskBytes()
-        if free < required {
-            presentDiskShortage(action: "Creating this phone", needed: required, free: free)
+        if free < EmulatorManager.firstStartFreeBytes {
+            presentDiskShortage(action: "Creating this phone and starting it", needed: EmulatorManager.firstStartFreeBytes, free: free)
             return
         }
-        if needsDownload, !agreesToGoogleTerms() { return }
 
-        progressMessage = "Creating phone [\(displayName)]…"
-        isCreating = true
-
-        Task.detached(priority: .userInitiated) {
-            let type = EmulatorManager.SystemType(rawValue: typeVal) ?? .googlePlay
-            let profile = EmulatorManager.DeviceProfile(rawValue: profileVal) ?? .phonePortrait
+        Task {
+            guard await self.obtainAndroid(tag: type.tag, apiLevel: apiVal, for: "Creating phone [\(displayName)]…") else { return }
+            self.progressMessage = "Creating phone [\(displayName)]…"
+            self.progressDetail = ""
+            self.progressFraction = nil
+            self.isCreating = true
             let ok = await EmulatorManager.shared.createAVD(
                 name: id, displayName: displayName, type: type, profile: profile, apiLevel: apiVal
             ) { progress, transient in
-                Task { @MainActor in self.log(progress, transient: transient) }
+                Task { @MainActor in
+                    self.log(progress, transient: transient)
+                    self.progressDetail = progress
+                }
             }
 
-            await MainActor.run {
-                self.isCreating = false
-                if ok {
-                    self.newName = ""
-                    self.refreshAVDs()
-                    self.selectedAVD = id
-                } else {
-                    self.presentCreateFailure(displayName: displayName)
-                }
+            self.isCreating = false
+            if ok {
+                self.newName = ""
+                self.refreshAVDs()
+                self.selectedAVD = id
+            } else {
+                self.presentCreateFailure(displayName: displayName)
             }
         }
     }
@@ -1416,14 +1491,23 @@ final class AppModel: ObservableObject {
     /// stats, hopped off the main thread.
     func refreshCreatePreflight() {
         let typeVal = newType
+        let apiVal = newAPILevel
         Task.detached(priority: .userInitiated) {
             let type = EmulatorManager.SystemType(rawValue: typeVal) ?? .googlePlay
-            let installed = EmulatorManager.shared.installedImageAPILevels(type: type)
+            // Without the parts every phone needs, nothing counts as downloaded.
+            let manager = EmulatorManager.shared
+            let installed = manager.emulatorInstalled && FileManager.default.fileExists(atPath: manager.adbPath)
+                ? manager.installedImageAPILevels(type: type) : []
             let free = EmulatorManager.shared.availableDiskBytes()
             await MainActor.run {
                 self.installedImageLevels = installed
                 self.freeDiskBytes = free
             }
+            // The size comes from Google's list, when it answers.
+            let choice = "\(type.tag) \(apiVal)"
+            guard manager.needsDownload(type: type, apiLevel: apiVal),
+                  case .plan(let plan) = await manager.downloadPlan(type: type, apiLevel: apiVal) else { return }
+            await MainActor.run { self.plannedDownload = (choice, plan.totalBytes) }
         }
     }
 
@@ -1434,10 +1518,11 @@ final class AppModel: ObservableObject {
         while base.contains("--") { base = base.replacingOccurrences(of: "--", with: "-") }
         base = base.trimmingCharacters(in: CharacterSet(charactersIn: "-._"))
         if base.isEmpty { base = "phone" }
-        let existing = Set(avds)
-        if !existing.contains(base) { return base }
+        // Against what is on disk now, the way the disk compares names.
+        let taken = EmulatorManager.shared.phoneNameTaken
+        if !taken(base) { return base }
         var n = 2
-        while existing.contains("\(base)-\(n)") { n += 1 }
+        while taken("\(base)-\(n)") { n += 1 }
         return "\(base)-\(n)"
     }
 
@@ -2364,27 +2449,25 @@ struct ContentView: View {
             // Overlay 2: Progress indicators for background tasks
             if model.isCreating {
                 VStack(spacing: 16) {
-                    ProgressView()
-                        .controlSize(.large)
+                    // A bar while there is something to count, a spinner otherwise.
+                    if let fraction = model.progressFraction {
+                        ProgressView(value: min(max(fraction, 0), 1))
+                            .tint(.androidGreen)
+                            .frame(width: min(240, model.currentWidth - 80))
+                    } else {
+                        ProgressView()
+                            .controlSize(.large)
+                    }
                     Text(model.progressMessage)
                         .font(.subheadline).bold()
                         .foregroundStyle(Color.androidGreen)
-                    
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(model.logs, id: \.self) { line in
-                                Text(line)
-                                    .font(.system(size: 9, design: .monospaced))
-                                    .foregroundStyle(Color.slateTextDim)
-                            }
-                        }
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(height: model.currentHeight > 450 ? 120 : 70)
-                    .background(Color.black.opacity(0.4))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .padding(.horizontal, 24)
+                    // One sentence about now. The record of everything is in
+                    // Settings → Advanced → Activity.
+                    Text(model.progressDetail.isEmpty ? " " : model.progressDetail)
+                        .font(.footnote)
+                        .foregroundStyle(Color.slateTextDim)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
                 }
                 .frame(width: model.currentWidth, height: model.currentHeight)
                 .background(.ultraThinMaterial)
@@ -2498,6 +2581,7 @@ struct ContentView: View {
                 if model.avds.isEmpty, model.newName.isEmpty { model.newName = "Android" }
             }
             .onChange(of: model.newType) { _ in model.refreshCreatePreflight() }
+            .onChange(of: model.newAPILevel) { _ in model.refreshCreatePreflight() }
         }
         .background(Color.clear)
     }
@@ -2627,21 +2711,32 @@ struct ContentView: View {
         !model.installedImageLevels.contains(model.newAPILevel)
     }
 
+    /// What Google's list says this choice downloads, if it has answered for it.
+    private var createDownloadBytes: Int64? {
+        let type = EmulatorManager.SystemType(rawValue: model.newType) ?? .googlePlay
+        guard let planned = model.plannedDownload, planned.choice == "\(type.tag) \(model.newAPILevel)" else { return nil }
+        return planned.bytes
+    }
+
+    /// Free space this create needs: room for what is downloaded, and for
+    /// the phone's first start.
+    private var createSpaceNeeded: Int64 {
+        (createNeedsDownload ? (createDownloadBytes ?? 0) * 22 / 10 : 0) + EmulatorManager.firstStartFreeBytes
+    }
+
     /// One line on what creating this phone costs and whether there's room.
     private var createSpaceHint: String {
         let free = model.freeDiskBytes == .max ? "" : " · \(humanBytes(model.freeDiskBytes)) free"
-        return createNeedsDownload
-            ? "Downloads about 2 GB, uses about 6 GB\(free)"
-            : "Already downloaded\(free)"
+        let needs = "needs \(humanBytes(createSpaceNeeded)) free to start"
+        guard createNeedsDownload else { return "Already downloaded, \(needs)\(free)" }
+        guard let bytes = createDownloadBytes else { return "Downloads Android from Google, \(needs)\(free)" }
+        return "Downloads \(humanBytes(bytes)), \(needs)\(free)"
     }
 
     /// True when free space is below what this create would need — the hint
     /// turns red and Create will refuse with the real numbers.
     private var createSpaceTight: Bool {
-        let required = createNeedsDownload
-            ? EmulatorManager.approxSystemImageBytes
-            : EmulatorManager.minBootFreeBytes
-        return model.freeDiskBytes < required
+        model.freeDiskBytes < createSpaceNeeded
     }
     
     @ViewBuilder
@@ -3051,9 +3146,6 @@ struct SettingsAppView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            // Silent while healthy; a missing part comes first, with its fix.
-            if !(model.depStatus.java && model.depStatus.sdk) { engineCard }
-
             SettingsCard(title: "Notifications") {
                 prefToggle("Show Android notifications on this Mac",
                            "For the apps on your home screen, while the phone is on.",
@@ -3159,8 +3251,14 @@ struct SettingsAppView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle("Move all phones to the Trash, with their apps and logins", isOn: $model.uninstallDeleteAVDs)
-                    Toggle("Remove Android (installed with Homebrew)", isOn: $model.uninstallSdk)
-                    Toggle("Remove Java (installed with Homebrew)", isOn: $model.uninstallJava)
+                    if EmulatorManager.shared.androidIsOwn {
+                        Toggle("Remove Android. Phones you keep download it again when started.", isOn: $model.uninstallSdk)
+                    } else {
+                        // A folder other Android tools keep theirs in too:
+                        // there is no telling what in it is whose.
+                        Text("Android stays: it is in a folder other tools use too (\(EmulatorManager.shared.androidHome)).")
+                            .font(.footnote).foregroundStyle(Color.slateTextDim)
+                    }
                     Toggle("Delete temporary files", isOn: $model.uninstallTemp)
                 }
                 .font(.callout)
@@ -3189,32 +3287,6 @@ struct SettingsAppView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.slateRed)
-            }
-    }
-
-    private var engineCard: some View {
-            SettingsCard(title: "Before andross can run") {
-                dependencyRow(name: "Java", active: model.depStatus.java)
-                Divider().background(Color.white.opacity(0.08))
-                dependencyRow(name: "Android", active: model.depStatus.sdk)
-                Divider().background(Color.white.opacity(0.08))
-                dependencyRow(name: "Homebrew", active: model.depStatus.brew)
-
-                if !model.depStatus.java || !model.depStatus.sdk {
-                    if model.depStatus.brew {
-                        Button { model.fixDependencies() } label: {
-                            HStack { Spacer()
-                                Label("Install Missing Components", systemImage: "wrench.and.screwdriver.fill")
-                                    .font(.caption).bold()
-                                Spacer() }
-                        }
-                        .buttonStyle(.borderedProminent).tint(.androidGreen).controlSize(.small)
-                        .padding(.top, 4)
-                    } else {
-                        Text("Homebrew is needed to install the missing components — see brew.sh.")
-                            .font(.footnote).foregroundStyle(Color.slateRed)
-                    }
-                }
             }
     }
 
@@ -3276,19 +3348,6 @@ struct SettingsAppView: View {
                 .buttonStyle(.borderless)
                 .tint(.slateRed)
             }
-        }
-        .font(.callout)
-    }
-
-    private func dependencyRow(name: String, active: Bool) -> some View {
-        HStack {
-            Image(systemName: active ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundStyle(active ? Color.androidGreen : Color.slateRed)
-            Text(name).foregroundStyle(Color.white.opacity(0.9))
-            Spacer()
-            Text(active ? "Ready" : "Not installed")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? Color.androidGreen : Color.slateRed)
         }
         .font(.callout)
     }

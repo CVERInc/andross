@@ -135,12 +135,8 @@ extension EmulatorManager {
     public func streamScreen(serial: String) -> AsyncStream<ScreenFrame> {
         AsyncStream { continuation in
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = [adbPath, "-s", serial, "exec-out", "while true; do screencap; usleep 16666; done"]
-            
-            var env = ProcessInfo.processInfo.environment
-            env["PATH"] = (env["PATH"] ?? "") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-            process.environment = env
+            process.executableURL = URL(fileURLWithPath: adbPath)
+            process.arguments = ["-s", serial, "exec-out", "while true; do screencap; usleep 16666; done"]
 
             let outPipe = Pipe()
             process.standardOutput = outPipe

@@ -30,20 +30,130 @@ func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String,
     }
 }
 
-// MARK: avdmanager list avd
+// MARK: Google's package list
 
-let avdOutput = """
-Available Android Virtual Devices:
-    Name: Andross
-  Device: pixel_6 (Pixel 6)
-    Path: /Users/x/.android/avd/Andross.avd
-  Target: Google Play (Google Inc.)
----------
-    Name: line-creator
-  Device: pixel_6 (Pixel 6)
+// The shape of repository2-3.xml: channels side by side, the preview first,
+// one archive per kind of computer.
+let packageList = """
+<sdk:sdk-repository>
+  <license id="android-sdk-license" type="text">Terms &amp; Conditions
+1.1 The "SDK" is &lt;licensed&gt; to you.</license>
+  <license id="android-sdk-preview-license" type="text">Preview terms</license>
+  <channel id="channel-0">stable</channel>
+  <channel id="channel-2">dev</channel>
+  <remotePackage path="emulator">
+    <revision><major>37</major><minor>4</minor><micro>5</micro></revision>
+    <uses-license ref="android-sdk-preview-license"/>
+    <channelRef ref="channel-2"/>
+    <archives><archive><complete><size>417485595</size>
+      <checksum type="sha1">90554c4251af7af25f7fbce7e5652100dfba66e5</checksum>
+      <url>emulator-darwin_aarch64-17302827.zip</url></complete>
+      <host-os>macosx</host-os><host-arch>aarch64</host-arch></archive></archives>
+  </remotePackage>
+  <remotePackage path="emulator">
+    <revision><major>37</major><minor>3</minor><micro>10</micro></revision>
+    <uses-license ref="android-sdk-license"/>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive><complete><size>353694848</size>
+        <checksum type="sha1">353722f5ea175d007df3dab42df06b362f51bead</checksum>
+        <url>emulator-linux_x64-16970787.zip</url></complete>
+        <host-os>linux</host-os><host-arch>x64</host-arch></archive>
+      <archive><complete><size>491159281</size>
+        <checksum type="sha1">27653cce0924fc91fe57ad81b0df3c1dcf5e7826</checksum>
+        <url>emulator-darwin_x64-16970787.zip</url></complete>
+        <host-os>macosx</host-os><host-arch>x64</host-arch></archive>
+      <archive><complete><size>420629851</size>
+        <checksum type="sha1">3ec739595d44092e835f006d806dd380bc8d6dd7</checksum>
+        <url>emulator-darwin_aarch64-16970787.zip</url></complete>
+        <host-os>macosx</host-os><host-arch>aarch64</host-arch></archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="emulator">
+    <revision><major>36</major><minor>9</minor><micro>1</micro></revision>
+    <uses-license ref="android-sdk-license"/>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><size>1</size>
+      <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+      <url>emulator-old.zip</url></complete>
+      <host-os>macosx</host-os><host-arch>aarch64</host-arch></archive></archives>
+  </remotePackage>
+  <remotePackage path="platform-tools">
+    <revision><major>37</major><minor>0</minor><micro>3</micro></revision>
+    <uses-license ref="android-sdk-license"/>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><size>16597626</size>
+      <checksum type="sha1">d48920e2650321710b4d15d3acd9e277d59cd55b</checksum>
+      <url>platform-tools_r37.0.3-darwin.zip</url></complete>
+      <host-os>macosx</host-os></archive></archives>
+  </remotePackage>
+  <remotePackage path="system-images;android-34;google_apis_playstore;arm64-v8a">
+    <revision><major>14</major></revision>
+    <uses-license ref="android-sdk-arm-dbt-license"/>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><size>1548905381</size>
+      <checksum type="sha1">c307c3301dc52635ebc78b943c39b3c377856ebc</checksum>
+      <url>arm64-v8a-34_r14.zip</url></complete></archive></archives>
+  </remotePackage>
+  <remotePackage path="bad-name">
+    <revision><major>1</major></revision>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><size>1</size>
+      <checksum type="sha1">0000000000000000000000000000000000000000</checksum>
+      <url>../../elsewhere.zip</url></complete></archive></archives>
+  </remotePackage>
+</sdk:sdk-repository>
 """
-expectEqual(AndrossParse.avdNames(from: avdOutput), ["Andross", "line-creator"], "avdNames parses two AVDs")
-expectEqual(AndrossParse.avdNames(from: "Available Android Virtual Devices:\n"), [], "avdNames handles empty list")
+let emulatorPackage = AndrossParse.androidPackage(named: "emulator", in: packageList)
+expectEqual(emulatorPackage?.file, "emulator-darwin_aarch64-16970787.zip",
+            "the stable release for this kind of Mac is chosen, not the preview that comes first, the older one, or another computer's")
+expectEqual(emulatorPackage?.size, 420629851, "its size is read")
+expectEqual(emulatorPackage?.sha1, "3ec739595d44092e835f006d806dd380bc8d6dd7", "and what it must add up to")
+expectEqual(emulatorPackage?.licenseId, "android-sdk-license", "and whose terms cover it")
+expectEqual(AndrossParse.androidPackage(named: "platform-tools", in: packageList)?.file, "platform-tools_r37.0.3-darwin.zip",
+            "an archive that names no processor is for this one too")
+let imagePackage = AndrossParse.androidPackage(named: "system-images;android-34;google_apis_playstore;arm64-v8a", in: packageList)
+expectEqual(imagePackage?.file, "arm64-v8a-34_r14.zip", "an archive that names no computer is for all of them")
+expectEqual(imagePackage?.folder, "system-images/android-34/google_apis_playstore/arm64-v8a", "where it goes is its name")
+expectEqual(imagePackage?.licenseId, "android-sdk-arm-dbt-license", "the Play Store Android comes under terms of its own")
+expectEqual(AndrossParse.androidPackage(named: "system-images;android-99;default;arm64-v8a", in: packageList)?.file, nil,
+            "what the list does not offer is not offered")
+expectEqual(AndrossParse.androidPackage(named: "bad-name", in: packageList)?.file, nil,
+            "a file name that leads out of Google's folder is not followed")
+expectEqual(AndrossParse.androidLicense(id: "android-sdk-license", in: packageList),
+            "Terms & Conditions\n1.1 The \"SDK\" is <licensed> to you.", "the terms are read as written")
+expectEqual(AndrossParse.androidLicense(id: "nobody", in: packageList), nil, "terms the list does not hold are not made up")
+
+let dependentList = packageList.replacingOccurrences(
+    of: "<uses-license ref=\"android-sdk-arm-dbt-license\"/>",
+    with: "<uses-license ref=\"android-sdk-arm-dbt-license\"/><dependencies><dependency path=\"emulator\"><min-revision><major>34</major><minor>2</minor><micro>16</micro></min-revision></dependency></dependencies>")
+expectEqual(AndrossParse.androidPackage(named: "system-images;android-34;google_apis_playstore;arm64-v8a", in: dependentList)?.minimumEmulator ?? [],
+            [34, 2, 16], "the oldest emulator an Android runs on is read")
+expectEqual(imagePackage?.minimumEmulator ?? [-1], [-1], "and is not made up when the list names none")
+expectEqual(AndrossParse.packageRevision(from: "Pkg.UserSrc=false\nPkg.Revision=37.3.10\nPkg.Path=emulator\n") ?? [], [37, 3, 10],
+            "the version of what is installed is read from its own file")
+expect([33, 9, 9].lexicographicallyPrecedes([34, 2, 16]) && ![37, 3, 10].lexicographicallyPrecedes([34, 2, 16]),
+       "an older emulator is told from a newer one part by part")
+let kind = AndrossParse.androidKind(fromSysdir: "system-images/android-34/google_apis_playstore/arm64-v8a")
+expectEqual(kind?.tag, "google_apis_playstore", "a phone's Android is named by its kind")
+expectEqual(kind?.apiLevel, 34, "and its level")
+expectEqual(AndrossParse.androidKind(fromSysdir: "system-images/android-34/default/x86_64")?.tag, nil,
+            "an Android for another kind of computer is not one andross can fetch")
+expectEqual(EmulatorManager.firstStartFreeBytes, 12_884_901_888, "a first start needs 1.2 times what the phone may hold: 12 GiB for 10")
+var plan = AndroidDownloadPlan()
+expectEqual(plan.unpackedBytes, 0, "nothing to download takes no room")
+
+// MARK: a new phone's settings
+
+let settings = AndrossParse.phoneSettings(displayName: "Work\nhw.ramSize=1", apiLevel: 34, tag: "google_apis_playstore",
+                                          width: 1080, height: 2400, density: 440)
+expect(settings.contains("image.sysdir.1=system-images/android-34/google_apis_playstore/arm64-v8a/\n"), "the phone is tied to its version of Android")
+expect(settings.contains("hw.mainKeys=no\n"), "Android keeps its navigation bar")
+expect(settings.contains("hw.lcd.width=1080\nhw.lcd.height=2400\nhw.lcd.density=440\n"), "the screen is the one asked for")
+expect(settings.hasSuffix("avd.ini.displayname=Work hw.ramSize=1\n"), "a name cannot smuggle in a setting")
+expectEqual(settings.components(separatedBy: "hw.ramSize=").count, 3, "and the memory is said once as a setting, once inside that name")
+expect(!AndrossParse.phoneSettings(displayName: "", apiLevel: 34, tag: "default", width: 1, height: 1, density: 1).contains("displayname"),
+       "no name, no empty name line")
 
 // MARK: adb devices
 

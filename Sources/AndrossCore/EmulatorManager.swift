@@ -3,10 +3,31 @@ import Foundation
 public final class EmulatorManager: Sendable {
     public static let shared = EmulatorManager()
 
-    /// SDK root installed by the `android-commandlinetools` Homebrew cask.
-    public let androidHome = "/opt/homebrew/share/android-commandlinetools"
+    /// Where andross keeps the Android it downloads.
+    public static let ownAndroidHome = NSHomeDirectory() + "/Library/Application Support/andross/Android"
 
-    private init() {}
+    /// Where earlier versions had another tool put it. A Mac that has one
+    /// there keeps using it; nothing is downloaded twice.
+    static let earlierAndroidHome = "/opt/homebrew/share/android-commandlinetools"
+
+    /// The folder holding `emulator`, `platform-tools` and `system-images`.
+    public let androidHome: String
+
+    private init() {
+        let fm = FileManager.default
+        let own = Self.ownAndroidHome, earlier = Self.earlierAndroidHome
+        // Only when it can be added to: another version of Android would
+        // have to go there.
+        androidHome = !fm.fileExists(atPath: own + "/emulator/emulator")
+            && fm.fileExists(atPath: earlier + "/emulator/emulator")
+            && fm.isWritableFile(atPath: earlier) ? earlier : own
+    }
+
+    /// Where phones are kept. Android's own place for them, shared with
+    /// Google's tools.
+    var phonesFolder: URL {
+        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".android/avd")
+    }
 
     // MARK: - Spawned-process registry
     //
@@ -48,50 +69,15 @@ public final class EmulatorManager: Sendable {
 
     // MARK: - Tool resolution
     //
-    // The cask only symlinks avdmanager/sdkmanager into /opt/homebrew/bin.
-    // `emulator` and `adb` are downloaded later by sdkmanager and live inside
-    // the SDK root, so they are NOT on PATH. A second, unrelated adb from the
-    // `android-platform-tools` cask may also be on PATH; mismatched adb
-    // versions restart each other's server, so we always prefer the SDK's own.
+    // Always the copies inside the Android folder, never one found on PATH:
+    // two different versions of adb restart each other's server.
 
     public var emulatorPath: String { androidHome + "/emulator/emulator" }
 
-    public var adbPath: String {
-        let sdkAdb = androidHome + "/platform-tools/adb"
-        return FileManager.default.fileExists(atPath: sdkAdb) ? sdkAdb : "adb"
-    }
+    public var adbPath: String { androidHome + "/platform-tools/adb" }
 
-    /// Resolve a cmdline-tools binary (sdkmanager / avdmanager), preferring
-    /// the SDK-rooted absolute path and falling back to PATH lookup.
-    public func cmdlineTool(_ name: String) -> String {
-        let path = androidHome + "/cmdline-tools/latest/bin/" + name
-        return FileManager.default.fileExists(atPath: path) ? path : name
-    }
-
-    /// True once `sdkmanager emulator platform-tools` has been installed.
     public var emulatorInstalled: Bool {
         FileManager.default.fileExists(atPath: emulatorPath)
-    }
-
-    /// Check if system dependencies are satisfied.
-    /// - Returns: Tuple containing (brewInstalled, javaInstalled, sdkInstalled)
-    public func checkStatus() -> (brew: Bool, java: Bool, sdk: Bool) {
-        let brew = Shell.run(["which", "brew"]).ok
-        let java = Shell.run(["java", "-version"]).ok
-        let sdk = FileManager.default.fileExists(atPath: androidHome)
-        return (brew, java, sdk)
-    }
-
-    /// Install Java environment via Homebrew.
-    @discardableResult
-    public func installJava(onLine: @escaping @Sendable (String, Bool) -> Void) -> Bool {
-        Shell.runStreaming(["brew", "install", "--cask", "temurin"], onLine: onLine).ok
-    }
-
-    /// Install Android SDK Command-line Tools via Homebrew.
-    @discardableResult
-    public func installSdk(onLine: @escaping @Sendable (String, Bool) -> Void) -> Bool {
-        Shell.runStreaming(["brew", "install", "--cask", "android-commandlinetools"], onLine: onLine).ok
     }
 
     // MARK: - Device enumeration
@@ -167,11 +153,14 @@ public final class EmulatorManager: Sendable {
 
     // MARK: - AVD lifecycle
 
-    /// Scan and return a list of created Android Virtual Devices (AVD).
+    /// The phones on this Mac, by id: each is a `<id>.ini` beside a `<id>.avd`
+    /// folder with its settings in it.
     public func listAVDs() -> [String] {
-        let result = Shell.run([cmdlineTool("avdmanager"), "list", "avd"])
-        guard result.ok else { return [] }
-        return AndrossParse.avdNames(from: result.stdout)
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: phonesFolder.path) else { return [] }
+        return entries.filter { $0.hasSuffix(".ini") }.map { String($0.dropLast(4)) }
+            .filter { fm.fileExists(atPath: phonesFolder.appendingPathComponent("\($0).avd/config.ini").path) }
+            .sorted()
     }
 
     /// Map each AVD id to the human name to show for it, read from the AVD's
@@ -244,14 +233,17 @@ public final class EmulatorManager: Sendable {
         case aospWithAurora = 2
         case aospBlank = 3
 
-        /// SDK package id for this image at the given API level.
-        public func sdkImage(apiLevel: Int) -> String {
+        /// Google's name for this kind of Android.
+        public var tag: String {
             switch self {
-            case .googlePlay:
-                return "system-images;android-\(apiLevel);google_apis_playstore;arm64-v8a"
-            case .aospWithAurora, .aospBlank:
-                return "system-images;android-\(apiLevel);default;arm64-v8a"
+            case .googlePlay: return "google_apis_playstore"
+            case .aospWithAurora, .aospBlank: return "default"
             }
+        }
+
+        /// Google's package name for it at the given API level.
+        public func sdkImage(apiLevel: Int) -> String {
+            "system-images;android-\(apiLevel);\(tag);arm64-v8a"
         }
     }
 
@@ -260,7 +252,16 @@ public final class EmulatorManager: Sendable {
     public static let supportedAPILevels = [35, 34, 33]
     public static let defaultAPILevel = 34
 
-    /// Create a new virtual device (AVD) and download required SDK components.
+    /// True when a phone already goes by this id, counting the way the disk
+    /// does: "Work" and "work" are one folder, and a phone whose folder was
+    /// moved elsewhere still holds its name.
+    public func phoneNameTaken(_ id: String) -> Bool {
+        let taken = ["\(id).avd", "\(id).ini"].map { $0.lowercased() }
+        return ((try? FileManager.default.contentsOfDirectory(atPath: phonesFolder.path)) ?? [])
+            .contains { taken.contains($0.lowercased()) }
+    }
+
+    /// Make a phone on an Android that is already here (see `download`).
     public func createAVD(
         name: String,
         displayName: String,
@@ -269,67 +270,24 @@ public final class EmulatorManager: Sendable {
         apiLevel: Int = EmulatorManager.defaultAPILevel,
         onProgress: @escaping @Sendable (String, Bool) -> Void
     ) async -> Bool {
-        // The person agreed to these before this was called (see
-        // `agreesToGoogleTerms`); this records the answer where the tools look.
-        onProgress("Getting ready…", false)
-        Shell.run([cmdlineTool("sdkmanager"), "--licenses"],
-                  stdin: String(repeating: "y\n", count: 50))
-
-        let image = type.sdkImage(apiLevel: apiLevel)
-        onProgress("Downloading Android. This takes a few minutes…", false)
-
-        let dlResult = Shell.runStreaming(
-            [cmdlineTool("sdkmanager"), image, "platform-tools", "emulator"],
-            onLine: onProgress)
-        guard dlResult.ok else {
-            onProgress("Couldn't download Android. Check the network connection and try again.", false)
+        // Never onto a phone that is there: its apps and logins would sit
+        // under settings that are not theirs.
+        guard !phoneNameTaken(name) else {
+            onProgress("A phone with that name is already there.", false)
             return false
         }
-
         onProgress("Setting up the phone…", false)
-        let createArgs = [cmdlineTool("avdmanager"), "create", "avd",
-                          "-n", name, "-k", image, "--device", "pixel_6", "--force"]
-        let createResult = Shell.run(createArgs, stdin: "no\n")
-
-        guard createResult.ok else {
-            // Surface the real reason (bad name, missing image, license) rather
-            // than a dead-end "failed" — the in-app log is the only breadcrumb.
-            let reason = [createResult.stderr, createResult.stdout]
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty }?
-                .components(separatedBy: .newlines)
-                .first { $0.localizedCaseInsensitiveContains("error") } ?? ""
-            onProgress(reason.isEmpty ? "Couldn't create the phone." : "Couldn't create the phone — \(reason)", false)
+        let folder = phonesFolder.appendingPathComponent("\(name).avd")
+        let settings = AndrossParse.phoneSettings(displayName: displayName, apiLevel: apiLevel, tag: type.tag,
+                                                  width: profile.width, height: profile.height, density: profile.density)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try settings.write(to: folder.appendingPathComponent("config.ini"), atomically: true, encoding: .utf8)
+            try "avd.ini.encoding=UTF-8\npath=\(folder.path)\ntarget=android-\(apiLevel)\n"
+                .write(to: phonesFolder.appendingPathComponent("\(name).ini"), atomically: true, encoding: .utf8)
+        } catch {
+            onProgress("Couldn't create the phone: \(error.localizedDescription)", false)
             return false
-        }
-
-        // Write custom resolution config to config.ini
-        let configPath = URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".android")
-            .appendingPathComponent("avd")
-            .appendingPathComponent("\(name).avd")
-            .appendingPathComponent("config.ini")
-
-        if FileManager.default.fileExists(atPath: configPath.path),
-           let configContent = try? String(contentsOf: configPath, encoding: .utf8) {
-            var lines = configContent.components(separatedBy: .newlines)
-            lines = lines.filter { line in
-                let l = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                return !l.hasPrefix("hw.lcd.width") &&
-                       !l.hasPrefix("hw.lcd.height") &&
-                       !l.hasPrefix("hw.lcd.density") &&
-                       !l.hasPrefix("avd.ini.displayname")
-            }
-            lines.append("hw.lcd.width=\(profile.width)")
-            lines.append("hw.lcd.height=\(profile.height)")
-            lines.append("hw.lcd.density=\(profile.density)")
-            // The clean id above is what avdmanager/adb/emulator use; the name
-            // the user actually typed (spaces, CJK, whatever) lives here as the
-            // native AVD display name so the UI can show it verbatim.
-            if !displayName.isEmpty {
-                lines.append("avd.ini.displayname=\(displayName)")
-            }
-            try? lines.joined(separator: "\n").write(to: configPath, atomically: true, encoding: .utf8)
         }
 
         // Sideload Aurora Store if required
@@ -396,6 +354,13 @@ public final class EmulatorManager: Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: emulatorPath)
         process.arguments = args
+        // Android and the phones are where andross keeps them, whatever
+        // another Android tool has told this Mac's environment.
+        var environment = ProcessInfo.processInfo.environment
+        environment["ANDROID_SDK_ROOT"] = androidHome
+        environment["ANDROID_HOME"] = androidHome
+        environment["ANDROID_AVD_HOME"] = phonesFolder.path
+        process.environment = environment
 
         // Capture stderr (bounded) so a fatal reason is readable; a booted
         // emulator is long-lived and chatty, so the observation caps what it
@@ -527,18 +492,6 @@ public final class EmulatorManager: Sendable {
 
     // MARK: - Uninstallation / Purging (Clean Uninstall)
 
-    /// Uninstall Android SDK Command-line Tools via Homebrew.
-    @discardableResult
-    public func uninstallSdk(onLine: @escaping @Sendable (String, Bool) -> Void) -> Bool {
-        Shell.runStreaming(["brew", "uninstall", "--cask", "android-commandlinetools"], onLine: onLine).ok
-    }
-
-    /// Uninstall Java (Temurin JRE) via Homebrew.
-    @discardableResult
-    public func uninstallJava(onLine: @escaping @Sendable (String, Bool) -> Void) -> Bool {
-        Shell.runStreaming(["brew", "uninstall", "--cask", "temurin"], onLine: onLine).ok
-    }
-
     /// Purge temporary files generated by andross (~/.andross_tmp).
     @discardableResult
     public func purgeTempFiles() -> Bool {
@@ -590,11 +543,21 @@ public final class EmulatorManager: Sendable {
     /// surface to catch the narrow margin above it.
     public static let minBootFreeBytes: Int64 = 2 * 1024 * 1024 * 1024
 
-    /// Free space a first download needs, for the create-time gate.
-    /// Measured 2026-12-25 for Android 14 with Google Play: 4.3 GB once
-    /// unpacked, the largest archive (1.55 GB) still on disk while it unpacks,
-    /// and 1.4 GB for the phone itself. 7.3 GB, rounded up.
-    public static let approxSystemImageBytes: Int64 = 8 * 1024 * 1024 * 1024
+    /// How much a phone may hold, in GiB. The same as Google's tool gives.
+    public static let dataPartitionGiB = 10
+
+    /// Free space a phone needs the first time it starts. The emulator
+    /// refuses with less than 1.2 times what the phone may hold, though a
+    /// new phone then takes about 1.5 GB of it. Seen 2026-12-25: asked for
+    /// 100 GB it said "need 122880.00 MB".
+    public static let firstStartFreeBytes = Int64(dataPartitionGiB) * 1024 * 1024 * 1024 * 12 / 10
+
+    /// Free space starting this phone takes: a great deal the first time,
+    /// little once its storage exists.
+    public func freeBytesNeeded(toStart name: String) -> Int64 {
+        let storage = phonesFolder.appendingPathComponent("\(name).avd/userdata-qemu.img")
+        return FileManager.default.fileExists(atPath: storage.path) ? Self.minBootFreeBytes : Self.firstStartFreeBytes
+    }
 
     /// API levels whose system image (for the given system type) is already on
     /// disk, so creating that phone won't trigger a multi-GB download. Reads the
@@ -672,24 +635,24 @@ public final class EmulatorManager: Sendable {
         return normalised.isEmpty ? nil : normalised
     }
 
-    /// Remove a system image via sdkmanager, then tidy the now-empty
-    /// `android-<level>` scaffolding it leaves behind. Returns whether the
-    /// uninstall itself succeeded.
+    /// Remove one downloaded version of Android, and the folders above it
+    /// that it leaves empty. It can be downloaded again.
     @discardableResult
     public func removeSystemImage(_ image: InstalledImage) -> Bool {
-        let result = Shell.run([cmdlineTool("sdkmanager"), "--uninstall", image.sdkPackage])
-        // sdkmanager empties the abi/tag dirs but leaves the android-<level>
-        // husk; rmdir only removes it if genuinely empty, so a second image at
-        // the same level is never disturbed.
+        let fm = FileManager.default
         let base = URL(fileURLWithPath: androidHome).appendingPathComponent("system-images")
         let apiDir = base.appendingPathComponent("android-\(image.apiLevel)")
         let tagDir = apiDir.appendingPathComponent(image.tag)
+        do {
+            try fm.removeItem(at: tagDir.appendingPathComponent("arm64-v8a"))
+        } catch { return false }
+        // Only when empty: another kind of Android may share the level.
         for dir in [tagDir, apiDir] {
-            if let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path), files.isEmpty {
-                try? FileManager.default.removeItem(at: dir)
+            if let files = try? fm.contentsOfDirectory(atPath: dir.path), files.isEmpty {
+                try? fm.removeItem(at: dir)
             }
         }
-        return result.ok
+        return true
     }
 }
 
@@ -774,3 +737,4 @@ public enum ProcessRegistry {
         return signalled
     }
 }
+

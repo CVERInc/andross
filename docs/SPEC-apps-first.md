@@ -54,9 +54,9 @@ test, and what could be checked by a machine is checked in CI.
 
 `Sources/AndrossUnitTests/Words.swift` holds the list. The tests read every
 string in the app that is a sentence or sits on a line that puts text on
-screen, and fail when one uses a banned word. Seven strings are excused, each
-with its reason: they name Homebrew and Java where andross installs or removes
-them. That list empties when andross installs Android by itself.
+screen, and fail when one uses a banned word. Seven strings were excused while
+andross had Homebrew and Java installed and had to name them; since it
+installs Android by itself the list is empty.
 
 ## What the ruler found (2026-12-25)
 
@@ -67,9 +67,9 @@ with no phones and no engine; sizes read from Google's package list.
 |---|---|---|---|
 | 1 | to their app | First launch said "No apps yet. Drop an .apk file" to someone who has no phone; the way forward was two screens away. Home now says what andross is and has one button. | done |
 | 2 | to their app | Creating asked for a name before it would start. The first one is named already. | done |
-| 3 | to their app | Without Homebrew the only help is the text "see brew.sh", and "Create your first phone" still looks ready. | open |
-| 4 | to their app | Progress is a console: raw `sdkmanager` lines under a spinner. | open |
-| 5 | to their app | Google's license terms were accepted on the person's behalf, by piping fifty `y`. Now asked before any download, with the terms one click away. | done |
+| 3 | to their app | Without Homebrew the only help was the text "see brew.sh", and "Create your first phone" still looked ready. andross now downloads Android itself: Google's package list says which three files, each is checked against the list's checksum, and the phone's settings are written directly. Nothing has to be on the Mac first. | done |
+| 4 | to their app | Progress was a console: raw `sdkmanager` lines under a spinner, opening on yesterday's lines. Now a bar and one sentence ("Downloading Android: 839.5 MB of 1.99 GB"). Still more than one step from the card to the store. | half |
+| 5 | to their app | Google's license terms were accepted on the person's behalf, by piping fifty `y`. Now asked before any download, and the dialog shows the terms themselves, as Google's list gives them for exactly what is about to be downloaded: the Android with Google Play comes under different terms from the rest, which a link to one web page did not show. | done |
 | 6 | to their app | 24 strings shown to people used banned words (AVD, SDK, Homebrew, JRE, emulator, virtual device, purge). Reworded; the check that now guards them found the 24th. | done |
 | 7 | messages | Works, measured: about 1 s, with the app not running and the phone 29 s after start. | done |
 | 8 | messages | Quitting (⌘Q) turns Android off and notifications stop, without a word. Opening andross does not turn Android on. After a restart of the Mac nothing starts. | open |
@@ -77,11 +77,16 @@ with no phones and no engine; sizes read from Google's package list.
 | 10 | a second copy | Possible, but found under Phones, and the copy was told apart by 9 pt text under its icon. Home now has a shelf per profile, with a + that offers what the other profiles have; Profiles has its own tile. | done |
 | 11 | a second copy | Profiles showed Android's own word "Owner". The first is "Personal" until named, and any can be renamed. Android lets only a system app rename a profile, so the names live with andross. | done |
 | 12 | nothing lost | "Delete all phones and their data" erased the whole of `~/.android` in place, adb keys included, and not through the Trash. Now it moves the phones to the Trash, names them first, and leaves the folder alone. | done |
-| 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app now says "downloads about 2 GB, uses about 6 GB" and refuses below 8 GB free instead of 3. | done |
-| 14 | measured | Turning a phone off saves a 1.4 GB snapshot that the next start does not need. | open |
+| 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app said "downloads about 2 GB, uses about 6 GB" and refused below 8 GB free. That was still wrong: see 19. | done |
+| 14 | measured | Turning a phone off saves a snapshot that the next start does not need: 2.5 GB on a phone andross made on 2026-12-25 (1.4 GB when first measured). | open |
 | 15 | nothing taken away | All there. The "Size" preset list and the phone's own window are legacy from the emulator-frontend days and now sit under the green light and Advanced. | done |
 | 17 | messages | Which app is in front was read from the first focus line of `dumpsys window`. Once any app on the phone has stopped responding, that output opens with a copy of the screen as it was then, and andross read that moment for good: an app that would not open, or a screen that closed itself. Now only the phone's own screen is asked, as it is. | done |
 | 18 | a second copy | A profile made from outside Android's own screens counts as not set up, so Android ignored the Home key in it, and it had a lock screen that came up at every switch in front of the app asked for. andross now marks its profiles set up and without a lock screen, as the first one is. | done |
+| 19 | measured | A new phone refuses its first start unless the disk has 1.2 times what the phone may hold free: 12 GiB for the 10 it is given, though it then takes about 1.5. A Mac with 10 GB free passed the 8 GB check, downloaded 2 GB and got a phone that would not start. The check is now the unpacked download (2.2 times its size, measured) plus those 12 GiB, the create sheet says both numbers from Google's list ("Downloads 1.99 GB, needs 17.25 GB free to start"), and starting a phone for the first time is checked against the 12 GiB. Seen on the emulator itself: asked for 100 GB it said "need 122880.00 MB". Whether a phone should be given less than 10 is open. | done |
+| 20 | to their app | A Mac with a phone but no Android (one made by another tool, or kept when Android was removed) had no way forward from home: both buttons said to create a phone. Starting such a phone now downloads the Android it names, with the same terms and progress. | done |
+| 21 | nothing lost | Creating a phone wrote over one that was there if the name differed only in capitals, or was made while andross was open, or had its folder moved. Names are now checked against the disk, the way the disk compares them, and creating refuses a name that is taken. | done |
+| 22 | nothing lost | "Remove Android" emptied the three folders wherever Android was, including the folder an earlier version shared with other Android tools. It now acts only on andross's own folder; elsewhere the choice is not offered and the screen says why. The uninstaller also says what could not be removed, where it said "complete" regardless. | done |
+| 23 | to their app | An Android newer than the emulator on the Mac needs a newer emulator; Google's list says which. The list is now read for it and the emulator comes with the download. Bringing the emulator up to date when nothing requires it is not done. | done |
 | 16 | — | Every start forces the phone's DNS to 8.8.8.8, whatever network the Mac is on. It dates from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. Remove only after a start without it is watched resolving names. | open |
 
 ## What each piece must do to be done
@@ -128,7 +133,26 @@ removes only what andross put there, and phones go to the Trash.
    profiles, a 30-character name, a CJK name, 31 apps and an empty profile.
    Not looked at: a 40-character app name. Opening an app in each kind of
    profile and leaving it again was run in every direction.
-3. Android without Homebrew or Java (a spike first, then the build): 3, 5.
+3. Android without Homebrew or Java: 3, 5, and the progress half of 4. Done
+   2026-12-25. Run on a copy that keeps Android in a folder of its own, with
+   a space in its path: from "Agree and Download" to a phone took 2 minutes
+   (1.99 GB), and that phone started in 35 s with the Play Store and its
+   navigation bar. A download stopped at 405 MB carried on from there and
+   still matched Google's checksum; a wrong file of the right size was refused
+   and removed, and the next try fetched it afresh. Uninstalling took the
+   phone to the Trash and the Android folder away, and left other phones and
+   the keys alone. A phone made this way also started from the place Homebrew
+   used. Started side by side, a phone made by Google's tool (141 lines of
+   settings) and one made by andross (19) had the same hardware once six
+   lines were added; without one of them Android hides its navigation bar.
+   A reviewer who had not seen the code then reported eleven defects; 19 to
+   23 are the ones that mattered, and the run was repeated after them (128 s
+   to a phone, 32 s to start it, a phone missing part of its Android fetched
+   it on being started, and the app kept working while the terms were open).
+   Not run: Android 13 and 15, the Android without Google, a disk that is
+   actually short of room, a network that drops by itself (the stop was made
+   by ending andross), a name that clashes, an emulator too old for its
+   Android. Not handled: two copies of andross downloading at once.
 4. One step from the card to the store, with progress in words: 4.
 5. Staying reachable: 8, 9, 14, 16.
 
