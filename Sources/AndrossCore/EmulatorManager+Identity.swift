@@ -70,6 +70,22 @@ extension EmulatorManager {
         adb(serial, ["shell", "am", "switch-user", "\(id)"]).ok
     }
 
+    /// Put a profile in front and wait until it is: `am switch-user` returns
+    /// before the switch has happened, and an app opened in between opens for
+    /// nobody. Measured at about 5 s for a profile that had never been in front.
+    @discardableResult
+    public func bringForward(serial: String, userId: Int, timeout: TimeInterval = 20) -> Bool {
+        if currentUserId(serial: serial) == userId { return true }
+        adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"])
+        guard switchUser(serial: serial, id: userId) else { return false }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if currentUserId(serial: serial) == userId { return true }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        return false
+    }
+
     /// Remove the specified identity sandbox and its data.
     ///
     /// Android refuses to remove the foreground user, so if the target is

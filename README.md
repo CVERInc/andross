@@ -24,10 +24,10 @@ and drives Google's official emulator engine directly through
   command-line tools and emulator.
 * **Native acceleration** — the emulator runs on `Hypervisor.framework`,
   mapping straight onto the M-series silicon.
-* **Profiles** — a second identity that runs *alongside* your own, inside one
-  virtual phone: two copies of the same app, each with its own login, data and
-  photos, both running at once. Android allows one such profile per phone; any
-  beyond that are separate users you switch to.
+* **Profiles** — two copies of the same app, each with its own login, data and
+  photos, both running at once. Android runs one extra profile beside the
+  first; any beyond that take turns, and andross brings the right one forward
+  when you open one of its apps.
 * **Your choice of base image:**
   * Google Play image — for apps that need Google Mobile Services.
   * AOSP image — 100% open source, no Google services; install Play-store apps
@@ -49,21 +49,22 @@ launch macOS may warn it is unsigned — right-click → Open.
 
 ### 2. Do everything inside the app
 
-* **Home** — shows the apps installed for the current identity; click one to
-  open it on the virtual phone. Drop an `.apk` anywhere in the window to install.
-  Closing the window leaves the phone on, so notifications keep coming; click the
-  Dock icon to get it back. Quitting andross (⌘Q) turns the phone off.
-* **Android** (dock) — the phone's own screen; starts the phone if it is off.
-* **Phones** (dock) — create your first virtual phone (it checks for and guides
-  you through installing Java and the Android engine), then start it, shut it
-  down or delete it. While a phone runs, its profiles live here too: create,
-  switch and delete them, and add installed apps to a new one in one click.
+* **Home** — your apps, grouped under the profile each belongs to once there is
+  more than one. Click one to open it. The **+** beside a profile's name adds an
+  app another profile already has, with its own login. On a Mac with no Android
+  yet, home is where you start. Drop an `.apk` anywhere in the window to install.
+  Closing the window leaves Android on, so notifications keep coming; click the
+  Dock icon to get it back. Quitting andross (⌘Q) turns it off.
+* **Android** (dock) — Android's own screen; starts it if it is off.
+* **Profiles** (dock) — add a profile, give any of them the name you know it
+  by, or erase one.
 * **Play Store** (dock) — get more apps. A phone without Google opens the store
   it has instead, or asks for an `.apk` file.
 * **Settings** (dock) — show the phone's notifications on the Mac, and see the
-  space phones take. **Advanced** holds the rest: window preferences, installed
-  Android versions, recent activity, and a clean-uninstall wizard (including the
-  Homebrew components).
+  space phones take. **Advanced** holds the rest: the phones themselves (add,
+  start, shut down, delete), window preferences, installed Android versions,
+  recent activity, and a clean-uninstall wizard (including the Homebrew
+  components).
 
 ---
 

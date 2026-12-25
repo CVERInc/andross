@@ -183,7 +183,17 @@ final class AppModel: ObservableObject {
     private func followNotifications() {
         NotificationRelay.shared.follow(macNotifications ? activeSerial : nil)
     }
-    @Published var ownerPackages: [String] = []
+    /// The profile whose "+" list is open on home.
+    @Published var addingToProfile: Int? = nil
+    /// False until the first look at which phones exist: "there are none" and
+    /// "not asked yet" must not show the same thing.
+    @Published var phonesLoaded = false
+    /// Names people gave their profiles, by phone and profile ("phone/0").
+    /// Android lets only a system app rename one, so they live here.
+    @Published var profileNames: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: "profileNames") as? [String: String]) ?? [:] {
+        didSet { UserDefaults.standard.set(profileNames, forKey: "profileNames") }
+    }
     @Published var activeApps: [HomeApp] = []
     @Published var runningAVDNames: Set<String> = []
     /// The phone currently starting, if any; the home screen shows its progress.
@@ -208,6 +218,11 @@ final class AppModel: ObservableObject {
     /// What the home grid shows: live list when the phone is on,
     /// last-known list when it's off.
     var homeApps: [HomeApp] { activeSerial != nil ? activeApps : cachedApps }
+
+    /// Home, one shelf per profile.
+    var shelves: [ProfileShelf] {
+        profileShelves(users: activeSerial != nil ? identities : [], apps: homeApps)
+    }
     
     // Storage statistics
     @Published var hostAppSize = ""
@@ -238,6 +253,7 @@ final class AppModel: ObservableObject {
     // Desktop layout state — system surfaces live in the dock; the home
     // grid belongs to the user's own Android apps.
     enum ActiveApp: String, CaseIterable, Sendable {
+        case profiles
         case devices
         case settings
         case screen
@@ -402,6 +418,7 @@ final class AppModel: ObservableObject {
             })
             await MainActor.run {
                 self.avds = list
+                self.phonesLoaded = true
                 self.systemImageOfPhone = images
                 self.avdDisplayNames = names
                 if self.selectedAVD == nil {
@@ -584,21 +601,26 @@ final class AppModel: ObservableObject {
     // MARK: - Identity Management
     
     func refreshIdentities() {
+        let given = profileNames
         Task.detached(priority: .userInitiated) {
             let manager = EmulatorManager.shared
             let running = manager.runningAVDs()
             let serial = running.first?.serial
+            let phone = running.first?.avdName ?? ""
 
             var users: [EmulatorManager.AndroidUser] = []
             var currentId = 0
-            var packages: [String] = []
             var apps: [HomeApp] = []
             if let serial {
-                users = manager.listUsers(serial: serial)
+                users = manager.listUsers(serial: serial).map {
+                    EmulatorManager.AndroidUser(
+                        userId: $0.userId,
+                        name: profileName(userId: $0.userId, androidName: $0.name, given: given["\(phone)/\($0.userId)"]),
+                        isRunning: $0.isRunning, isProfile: $0.isProfile)
+                }
                 currentId = manager.currentUserId(serial: serial)
-                packages = manager.listThirdPartyPackages(serial: serial, userId: 0)
-                apps = AndrossCore.homeApps(users: users, currentUserId: currentId) { userId in
-                    userId == 0 ? packages : manager.listThirdPartyPackages(serial: serial, userId: userId)
+                apps = AndrossCore.homeApps(users: users) { userId in
+                    manager.listThirdPartyPackages(serial: serial, userId: userId)
                 }
             }
 
@@ -615,9 +637,8 @@ final class AppModel: ObservableObject {
                     || self.activeApps != apps
 
                 self.activeSerial = serial
-                self.identities = users
+                if self.identities != users { self.identities = users }
                 self.activeIdentityId = currentId
-                self.ownerPackages = packages
                 self.activeApps = apps
                 if let serial {
                     self.readIcons(of: apps.map(\.packageName), serial: serial)
@@ -649,11 +670,14 @@ final class AppModel: ObservableObject {
             if let user = EmulatorManager.shared.createUser(serial: serial, name: name) {
                 await MainActor.run {
                     self.refreshIdentities()
-                    if user.isProfile {
-                        self.log("Profile [\(name)] is ready and runs alongside your own. Add an app to it to get a second copy.")
-                    } else {
-                        self.log("Profile [\(name)] is ready. A phone keeps one profile alongside your own, so this one is separate — switch to it to use it.")
-                        self.switchIdentity(id: user.userId)
+                    self.log("Profile [\(name)] is ready. Add an app to it to get a copy with its own login.")
+                    if !user.isProfile {
+                        // The one place this limit is said.
+                        let alert = NSAlert()
+                        alert.messageText = "“\(name)” takes turns with the others"
+                        alert.informativeText = "Android runs one extra profile beside the first. Any further one, like this, comes forward when you open one of its apps, and that takes a few seconds. While it is in front, apps in the other profiles wait."
+                        alert.addButton(withTitle: "OK")
+                        alert.runModal()
                     }
                 }
             } else {
@@ -664,32 +688,27 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func switchIdentity(id: Int) {
-        guard let serial = activeSerial else { return }
-        log("Switching profile…")
-        Task.detached(priority: .userInitiated) {
-            let ok = EmulatorManager.shared.switchUser(serial: serial, id: id)
-            await MainActor.run {
-                if ok {
-                    self.log("Profile switched.")
-                    self.refreshIdentities()
-                } else {
-                    self.log("Couldn't switch profile.")
-                }
-            }
-        }
+    /// Give a profile the name people know it by. An empty name gives it back
+    /// the one it had.
+    func renameProfile(id: Int, to name: String) {
+        guard !activeDeviceName.isEmpty else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        profileNames["\(activeDeviceName)/\(id)"] = trimmed.isEmpty ? nil : trimmed
+        refreshIdentities()
     }
 
     func deleteIdentity(id: Int) {
-        guard id != 0 else { return } // ID 0 is Owner, cannot be deleted
+        guard id != 0 else { return } // Android keeps its first profile
         guard let serial = activeSerial else { return }
 
         // Unlike a phone, a profile can't go to the Trash: Android erases it in
         // place, logins and chats included. So it has to be asked for twice.
         let name = identities.first { $0.userId == id }?.name ?? "this profile"
         let alert = NSAlert()
-        alert.messageText = "Erase [\(name)] and everything in it?"
-        alert.informativeText = "Every app, login and chat in this profile is erased from the phone. This can't be undone."
+        let count = activeApps.filter { $0.userId == id }.count
+        alert.messageText = "Erase “\(name)” and everything in it?"
+        alert.informativeText = (count == 0 ? "This profile" : count == 1 ? "Its app, with its login and everything in it," : "Its \(count) apps, with their logins and everything in them,")
+            + " will be erased. The other profiles keep theirs. This can't be undone."
         alert.alertStyle = .critical
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Erase Profile").hasDestructiveAction = true
@@ -793,14 +812,25 @@ final class AppModel: ObservableObject {
     /// the user never has to think about "booting a phone".
     func bootAndLaunch(_ app: HomeApp) {
         guard let name = targetPhone else {
-            activeApp = .devices
+            activeApp = nil
             return
         }
         openedApp = app
         let appName = AppCatalog.displayName(for: app.packageName)
         bootPhone(name, caption: "Opening \(appName)…", work: { serial in
-            EmulatorManager.shared.launchUntilForeground(
-                serial: serial, packageName: app.packageName, userId: app.userId)
+            let manager = EmulatorManager.shared
+            // Android that has only just come up may not list its profiles
+            // yet. Without the list there is no telling which one has to be in
+            // front, and guessing wrong waits on a switch that cannot happen.
+            var users = manager.listUsers(serial: serial)
+            for _ in 0..<10 where users.isEmpty {
+                Thread.sleep(forTimeInterval: 0.5)
+                users = manager.listUsers(serial: serial)
+            }
+            let inFront = users.isEmpty
+                || manager.bringForward(serial: serial, userId: profileInFront(for: app.userId, users: users))
+            return inFront
+                && manager.launchUntilForeground(serial: serial, packageName: app.packageName, userId: app.userId)
         }, finish: { _, launched in
             if !launched {
                 self.log("\(appName) didn't open — tap it again.")
@@ -822,8 +852,8 @@ final class AppModel: ObservableObject {
             return
         }
         guard let name = targetPhone else {
-            log("Create a phone first, then open the .apk again.")
-            activeApp = .devices
+            log("Set up Android first, then open the .apk again.")
+            activeApp = nil
             return
         }
         bootPhone(name, caption: "Starting the phone to install \(url.lastPathComponent)…") { _, _ in
@@ -869,7 +899,7 @@ final class AppModel: ObservableObject {
         } else if let name = targetPhone {
             launchPhone(name)
         } else {
-            activeApp = .devices
+            activeApp = nil
         }
     }
 
@@ -882,7 +912,7 @@ final class AppModel: ObservableObject {
     /// Dock: get more apps, from whatever this phone has.
     func openAppSource() {
         guard targetPhone != nil else {
-            activeApp = .devices
+            activeApp = nil
             return
         }
         if let store = appSource.packageName {
@@ -934,8 +964,8 @@ final class AppModel: ObservableObject {
         } else if let name = targetPhone {
             launchPhone(name)
         } else {
-            // Nothing to boot yet — guide to device creation.
-            activeApp = .devices
+            // Nothing to start yet: home carries the way forward.
+            activeApp = nil
         }
     }
 
@@ -1045,11 +1075,17 @@ final class AppModel: ObservableObject {
         openedApp = app
         interruptedVisit = nil
         let name = AppCatalog.displayName(for: app.packageName)
-        log("Opening \(name) on \(activeDisplayName)…")
+        log("Opening \(name)…")
+        // Nobody switches profiles: opening an app brings its profile forward.
+        let front = profileInFront(for: app.userId, users: identities)
+        let wasInFront = front == activeIdentityId
         phoneCommands.async {
-            let ok = EmulatorManager.shared.launchApp(serial: serial, packageName: app.packageName, userId: app.userId)
-            if !ok {
-                Task { @MainActor in self.log("Couldn't open \(name).") }
+            let manager = EmulatorManager.shared
+            let ok = manager.bringForward(serial: serial, userId: front)
+                && manager.launchApp(serial: serial, packageName: app.packageName, userId: app.userId)
+            Task { @MainActor in
+                if !ok { self.log("Couldn't open \(name).") }
+                if !wasInFront { self.refreshIdentities() }
             }
         }
         // With no separate emulator window, follow the app onto the screen.
@@ -1579,6 +1615,7 @@ private struct ChipBarView: View {
 
     private var title: String {
         switch model.activeApp {
+        case .profiles: return "Profiles"
         case .devices: return "Phones"
         case .settings: return "Settings"
         case .screen, nil: return "andross"
@@ -1589,9 +1626,7 @@ private struct ChipBarView: View {
         Island(alwaysExpanded: !onScreen, title: title) {
             if onScreen {
                 phoneControls
-            } else if model.activeSerial != nil {
-                homeControls
-            } else if !model.avds.isEmpty {
+            } else if model.activeSerial == nil, !model.avds.isEmpty {
                 // Phone off but one exists: the island carries the power key.
                 powerControl
             }
@@ -1616,25 +1651,6 @@ private struct ChipBarView: View {
         .buttonStyle(.plain)
         .help("Turn the phone on")
         .accessibilityLabel("Turn the phone on")
-    }
-
-    /// Home: open/close the embedded screen.
-    private var homeControls: some View {
-        HStack(spacing: 8) {
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    if model.activeApp == .screen { model.activeApp = nil }
-                    else { model.openScreen() }
-                }
-            } label: {
-                Image(systemName: model.activeApp == .screen ? "iphone.slash" : "play.display")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(model.activeApp == .screen ? Color.androidGreen : Color.white.opacity(0.85))
-                    .frame(width: 20, height: 20)
-            }
-            .buttonStyle(.plain)
-            .help(model.activeApp == .screen ? "Close Screen View" : "Open Screen View")
-        }
     }
 
     /// Phone: the ring/silent switch (gain-based mute), Back and Exit.
@@ -2171,19 +2187,8 @@ struct ContentView: View {
                         // Tiles persist while the phone is off — tapping one
                         // boots it and launches the app.
                         VStack(spacing: 0) {
-                            if model.boot != nil {
-                                EmptyView()
-                            } else if model.activeSerial != nil {
-                                // Which phone this is — and whose apps, once
-                                // there is more than one answer.
-                                Text(model.identities.count > 1
-                                     ? "\(model.activeDisplayName) · \(model.identities.first { $0.userId == model.activeIdentityId }?.name ?? "Owner")"
-                                     : model.activeDisplayName)
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.slateTextDim)
-                                    .padding(.top, 12)
-                            } else if !model.homeApps.isEmpty {
-                                Text("\(model.targetPhone.map(model.displayName) ?? "Phone") is off — tap an app to start it.")
+                            if model.boot == nil, let status = homeStatus {
+                                Text(status)
                                     .font(.caption2)
                                     .foregroundStyle(Color.slateTextDim)
                                     .padding(.top, 12)
@@ -2191,37 +2196,25 @@ struct ContentView: View {
 
                             if let boot = model.boot {
                                 BootStageView(run: boot)
-                            } else if model.homeApps.isEmpty {
+                            } else if model.phonesLoaded, model.avds.isEmpty {
                                 Spacer()
-                                VStack(spacing: 10) {
-                                    Image(systemName: "square.and.arrow.down")
-                                        .font(.system(size: 28))
-                                        .foregroundStyle(Color.slateTextDim)
-                                    Text("No apps yet.")
-                                        .font(.caption)
-                                        .foregroundStyle(Color.slateTextDim)
-                                    Text("Drop an .apk file anywhere in this window —\nandross takes care of the rest.")
-                                        .font(.system(size: 10))
-                                        .multilineTextAlignment(.center)
-                                        .foregroundStyle(Color.slateTextDim.opacity(0.8))
-                                }
+                                HelloCard { showCreateSheet = true }
+                                    .padding(.horizontal, 24)
+                                Spacer()
+                            } else if model.homeApps.isEmpty, model.shelves.count <= 1 {
+                                Spacer()
+                                noAppsYet
                                 Spacer()
                             } else {
                                 ScrollView {
-                                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 18), count: model.isLandscape ? 6 : 3), spacing: 20) {
-                                        ForEach(model.homeApps) { app in
-                                            androidAppIcon(app,
-                                                           dimmed: model.activeSerial == nil) {
-                                                if model.activeSerial != nil {
-                                                    model.launchApp(app)
-                                                } else {
-                                                    model.bootAndLaunch(app)
-                                                }
-                                            }
+                                    VStack(spacing: 24) {
+                                        ForEach(model.shelves) { shelf in
+                                            shelfView(shelf)
                                         }
                                     }
                                     .padding(.horizontal, 20)
                                     .padding(.top, 18)
+                                    .padding(.bottom, 8)
                                 }
                             }
 
@@ -2233,8 +2226,8 @@ struct ContentView: View {
                                     model.openPhone()
                                 }
                                 .disabled(model.boot != nil)
-                                dockIcon(title: "Phones", icon: "iphone", showLabel: dockHovering) {
-                                    withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .devices }
+                                dockIcon(title: "Profiles", icon: "person.2", showLabel: dockHovering) {
+                                    withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .profiles }
                                 }
                                 let source = model.appSource
                                 dockIcon(title: source.packageName.map(AppCatalog.displayName) ?? "Add App",
@@ -2424,10 +2417,133 @@ struct ContentView: View {
             }
             .padding(20)
             .frame(width: 300)
-            .onAppear { model.refreshCreatePreflight() }
+            .onAppear {
+                model.refreshCreatePreflight()
+                // The first one needs no thought; a second is told apart by name.
+                if model.avds.isEmpty, model.newName.isEmpty { model.newName = "Android" }
+            }
             .onChange(of: model.newType) { _ in model.refreshCreatePreflight() }
         }
         .background(Color.clear)
+    }
+
+    /// What the phone behind the apps is doing, said only when it matters:
+    /// that it is off, or which one it is when there are several.
+    private var homeStatus: String? {
+        let several = model.avds.count > 1
+        if model.activeSerial != nil { return several ? model.activeDisplayName : nil }
+        guard !model.homeApps.isEmpty else { return nil }
+        let name = several ? model.targetPhone.map(model.displayName) : nil
+        return "\(name ?? "Android") is off — tap an app to start it."
+    }
+
+    private var noAppsYet: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "bag")
+                .font(.system(size: 28))
+                .foregroundStyle(Color.slateTextDim)
+            Text("No apps yet.")
+                .font(.caption)
+                .foregroundStyle(Color.slateTextDim)
+            if let store = model.appSource.packageName {
+                Button("Open \(AppCatalog.displayName(for: store))") { model.openAppSource() }
+                    .buttonStyle(.bordered)
+                    .tint(.androidGreen)
+                    .controlSize(.small)
+                    .disabled(model.boot != nil)
+            } else {
+                Text("Drop an .apk file anywhere in this window —\nandross takes care of the rest.")
+                    .font(.system(size: 10))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Color.slateTextDim.opacity(0.8))
+            }
+        }
+    }
+
+    /// One profile's apps under its name. A lone profile has no name to show.
+    @ViewBuilder
+    private func shelfView(_ shelf: ProfileShelf) -> some View {
+        let offered = model.activeSerial != nil ? appsToAdd(to: shelf.userId, apps: model.homeApps) : []
+        let columns = model.isLandscape ? 6 : 3
+        // The grid's width, and how far an icon sits inside its cell: the name
+        // starts where the first icon does and "+" ends where the last one does.
+        let gridWidth = CGFloat(columns) * 86 + CGFloat(columns - 1) * 18
+        let inset: CGFloat = (86 - 58) / 2
+        VStack(alignment: .leading, spacing: 12) {
+            if let name = shelf.name {
+                HStack(spacing: 6) {
+                    Text(name)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.slateTextDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    if !offered.isEmpty {
+                        Button { model.addingToProfile = shelf.userId } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.androidGreen)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, -6)
+                        .help("Add an app another profile has. It gets its own login here.")
+                        .accessibilityLabel("Add an app to \(name)")
+                        .popover(isPresented: Binding(get: { model.addingToProfile == shelf.userId },
+                                                      set: { if !$0 { model.addingToProfile = nil } }),
+                                 arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Add to \(name)")
+                                    .font(.system(size: 9)).bold()
+                                    .foregroundStyle(Color.slateTextDim)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6).padding(.bottom, 4)
+                                ForEach(offered, id: \.self) { package in
+                                    Button {
+                                        model.addingToProfile = nil
+                                        model.cloneApp(packageName: package, toUser: shelf.userId)
+                                    } label: {
+                                        Text(AppCatalog.displayName(for: package))
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 6).padding(.vertical, 4)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(6)
+                            .frame(width: 180)
+                        }
+                    }
+                }
+                .padding(.horizontal, inset)
+            }
+            if shelf.apps.isEmpty {
+                Text(offered.isEmpty ? "No apps here yet." : "No apps here yet. Use + to add one another profile has.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.slateTextDim.opacity(0.8))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, inset)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 18), count: columns), spacing: 20) {
+                    ForEach(shelf.apps) { app in
+                        androidAppIcon(app, dimmed: model.activeSerial == nil) {
+                            if model.activeSerial != nil {
+                                model.launchApp(app)
+                            } else {
+                                model.bootAndLaunch(app)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: gridWidth, alignment: .leading)
+        .frame(maxWidth: .infinity)
     }
 
     /// The chosen Android version's image isn't on disk yet — creating it pulls
@@ -2456,6 +2572,8 @@ struct ContentView: View {
     @ViewBuilder
     private func appContentView(_ app: AppModel.ActiveApp) -> some View {
         switch app {
+        case .profiles:
+            ProfilesAppView(model: model)
         case .devices:
             DevicesAppView(model: model, showCreateSheet: $showCreateSheet)
         case .settings:
@@ -2530,22 +2648,11 @@ struct ContentView: View {
                     .foregroundStyle(Color.white.opacity(dimmed ? 0.6 : 0.9))
                     .frame(maxWidth: 82)
 
-                // Two copies of one app look identical; the name is what tells
-                // you which account you are about to speak as.
-                if let profileName = app.profileName {
-                    Text(profileName)
-                        .font(.system(size: 9, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(Color.androidGreen.opacity(dimmed ? 0.6 : 1))
-                        .frame(maxWidth: 82)
-                        .padding(.top, -4)
-                }
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }
         .buttonStyle(.plain)
-        .help(app.packageName)
+        .help(app.profileName.map { "\(name) · \($0)" } ?? name)
         .accessibilityLabel(app.profileName.map { "\(name), \($0)" } ?? name)
     }
 }
@@ -2561,50 +2668,21 @@ struct DevicesAppView: View {
                 Text("Phones")
                     .font(.subheadline).bold()
                 Spacer()
-                // With no phones the hello card carries the call to action, so
-                // the header stays clean and there's only one place to create.
-                if !model.avds.isEmpty {
-                    Button {
-                        showCreateSheet = true
-                    } label: {
-                        Label("Add", systemImage: "plus")
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.androidGreen)
-                    .controlSize(.small)
+                Button {
+                    showCreateSheet = true
+                } label: {
+                    Label("Add", systemImage: "plus")
                 }
+                .buttonStyle(.bordered)
+                .tint(.androidGreen)
+                .controlSize(.small)
             }
 
             if model.avds.isEmpty {
-                VStack(spacing: 14) {
-                    Image(systemName: "iphone.gen3")
-                        .font(.system(size: 46, weight: .thin))
-                        .foregroundStyle(Color.androidGreen)
-                    VStack(spacing: 5) {
-                        Text("Run Android on your Mac")
-                            .font(.headline).foregroundStyle(.white)
-                        Text("andross gives you a real Android phone in a window — create one and it lives right here.")
-                            .font(.callout)
-                            .foregroundStyle(Color.slateTextDim)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Button {
-                        showCreateSheet = true
-                    } label: {
-                        Label("Create your first phone", systemImage: "plus")
-                            .font(.callout).bold()
-                            .padding(.horizontal, 8).padding(.vertical, 2)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.androidGreen)
-                    .controlSize(.large)
-                    Text("It downloads Android the first time — about 2 GB.")
-                        .font(.caption).foregroundStyle(Color.slateTextDim)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
-                .padding(.horizontal, 12)
+                Text("No phones yet.")
+                    .font(.caption)
+                    .foregroundStyle(Color.slateTextDim)
+                    .padding(.vertical, 12)
             } else {
                 ForEach(model.avds, id: \.self) { name in
                     let isRunning = model.runningAVDNames.contains(name)
@@ -2685,135 +2763,180 @@ struct DevicesAppView: View {
                 }
             }
 
-            // Profiles (Android users) live inside the running phone, so they
-            // ride here as a section of it, not a place of their own.
-            if model.activeSerial != nil {
-                Divider().background(Color.white.opacity(0.1)).padding(.vertical, 4)
-                ProfilesSection(model: model)
-            }
         }
     }
 }
 
-// Profiles — the Android users of the running phone, shown as a section inside
-// the Phones surface (folded in from the old standalone "Sandboxes" place).
-struct ProfilesSection: View {
-    @ObservedObject var model: AppModel
-    @State private var newIdentityName = ""
+/// What andross is, and the one way in. Shown on home while there is no
+/// Android to show apps from.
+struct HelloCard: View {
+    let start: () -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
-            HStack {
-                Text("Profiles")
-                    .font(.subheadline).bold()
-                Spacer()
-                Button {
-                    model.refreshIdentities()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.plain)
-            }
-
-            if model.identities.isEmpty {
-                Text("This phone has one profile so far.")
-                    .font(.caption)
-                    .multilineTextAlignment(.center)
+        VStack(spacing: 14) {
+            Image(systemName: "square.grid.2x2")
+                .font(.system(size: 42, weight: .thin))
+                .foregroundStyle(Color.androidGreen)
+            VStack(spacing: 6) {
+                Text("Android apps, on your Mac")
+                    .font(.headline).foregroundStyle(.white)
+                Text("For the apps that have no Mac version. andross runs them here and shows their notifications, so they can stay off your phone.")
+                    .font(.callout)
                     .foregroundStyle(Color.slateTextDim)
-                    .padding(.vertical, 12)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(action: start) {
+                Text("Get Started")
+                    .font(.callout).bold()
+                    .padding(.horizontal, 10).padding(.vertical, 2)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.androidGreen)
+            .controlSize(.large)
+            Text("Downloads Android from Google the first time — about 2 GB.")
+                .font(.caption).foregroundStyle(Color.slateTextDim)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Profiles: whose copy of an app this is. Each has its own logins; the same
+/// app can live in several.
+struct ProfilesAppView: View {
+    @ObservedObject var model: AppModel
+    @State private var newName = ""
+    @State private var renaming: Int? = nil
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Each profile has its own logins. The same app can live in more than one, signed in differently in each.")
+                .font(.footnote)
+                .foregroundStyle(Color.slateTextDim)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if model.activeSerial == nil {
+                off
             } else {
                 ForEach(model.identities) { user in
-                    HStack {
-                        Image(systemName: user.userId == model.activeIdentityId ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle")
-                            .font(.title2)
-                            .foregroundStyle(user.userId == model.activeIdentityId ? Color.androidGreen : Color.slateTextDim)
-                        
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(user.name)
-                                .font(.body).bold()
-                                .foregroundStyle(user.userId == model.activeIdentityId ? Color.white : Color.slateTextDim)
-                            Text(user.userId == 0 ? "Yours"
-                                 : user.isProfile ? "Runs alongside yours"
-                                 : "Separate — switch to use it")
-                                .font(.caption2)
-                                .foregroundStyle(Color.slateTextDim)
-                        }
-                        
-                        Spacer()
-
-                        // Clone an owner-installed app into this identity
-                        if !model.ownerPackages.isEmpty && user.userId != 0 {
-                            Menu {
-                                ForEach(model.ownerPackages, id: \.self) { pkg in
-                                    Button(AppCatalog.displayName(for: pkg)) {
-                                        model.cloneApp(packageName: pkg, toUser: user.userId)
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: "plus.square.on.square")
-                            }
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
-                            .help("Add an installed app to this profile")
-                        }
-
-                        if user.userId == model.activeIdentityId {
-                            Text("Active")
-                                .font(.caption2).bold()
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.androidGreen.opacity(0.2))
-                                .foregroundStyle(Color.androidGreen)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                        } else {
-                            // A profile is already there beside you; there is
-                            // nothing to switch to.
-                            if !user.isProfile {
-                                Button("Switch") {
-                                    model.switchIdentity(id: user.userId)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-
-                            if user.userId != 0 {
-                                Button {
-                                    model.deleteIdentity(id: user.userId)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundStyle(Color.slateRed)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(8)
-                    .liquidGlassBackground(cornerRadius: 6, customBorderColor: user.userId == model.activeIdentityId ? Color.androidGreen.opacity(0.4) : Color.white.opacity(0.1))
+                    row(user)
                 }
-                
-                Divider().background(Color.white.opacity(0.1))
-                
-                // Add identity inline form
+
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Add a profile")
                         .font(.caption).bold()
                     HStack(spacing: 8) {
-                        TextField("Name (e.g. work, creator)", text: $newIdentityName)
+                        TextField("Name, such as Work", text: $newName)
                             .textFieldStyle(.roundedBorder)
-                        
-                        Button {
-                            model.createIdentity(name: newIdentityName)
-                            newIdentityName = ""
-                        } label: {
-                            Text("Add")
-                                .bold()
+                            .onSubmit(add)
+                        Button(action: add) {
+                            Text("Add").bold()
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.androidGreen)
-                        .disabled(newIdentityName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                }
+                .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Profiles live in Android, so there is nothing to list while it is off.
+    @ViewBuilder private var off: some View {
+        VStack(spacing: 10) {
+            if model.avds.isEmpty {
+                Text("Profiles appear here once Android is set up.")
+                    .font(.caption).foregroundStyle(Color.slateTextDim)
+            } else if model.boot != nil {
+                ProgressView().controlSize(.small)
+                Text("Starting Android…")
+                    .font(.caption).foregroundStyle(Color.slateTextDim)
+            } else {
+                Text("Android is off.")
+                    .font(.caption).foregroundStyle(Color.slateTextDim)
+                Button("Turn On") { model.togglePower() }
+                    .buttonStyle(.bordered)
+                    .tint(.androidGreen)
+                    .controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+    }
+
+    private func add() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        model.createIdentity(name: name)
+        newName = ""
+    }
+
+    private func commit() {
+        if let id = renaming { model.renameProfile(id: id, to: draft) }
+        renaming = nil
+    }
+
+    private func summary(of user: EmulatorManager.AndroidUser) -> String {
+        let count = model.activeApps.filter { $0.userId == user.userId }.count
+        let apps = count == 0 ? "No apps yet" : count == 1 ? "1 app" : "\(count) apps"
+        // Only the first and the one beside it are always there.
+        return user.userId == 0 || user.isProfile ? apps : "\(apps) · takes turns"
+    }
+
+    private func row(_ user: EmulatorManager.AndroidUser) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.crop.circle")
+                .font(.title2)
+                .foregroundStyle(Color.androidGreen)
+
+            if renaming == user.userId {
+                TextField("Name", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(commit)
+                Button("Done", action: commit)
+                    .controlSize(.small)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(user.name)
+                        .font(.body).bold()
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(summary(of: user))
+                        .font(.caption2)
+                        .foregroundStyle(Color.slateTextDim)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    draft = user.name
+                    renaming = user.userId
+                } label: {
+                    Image(systemName: "pencil").frame(width: 22, height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.slateTextDim)
+                .help("Rename")
+                .accessibilityLabel("Rename \(user.name)")
+
+                if user.userId != 0 {
+                    Button {
+                        model.deleteIdentity(id: user.userId)
+                    } label: {
+                        Image(systemName: "trash").frame(width: 22, height: 22).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.slateRed)
+                    .help("Erase this profile")
+                    .accessibilityLabel("Erase \(user.name)")
                 }
             }
         }
+        .padding(10)
+        .liquidGlassBackground(cornerRadius: 8)
     }
 }
 
@@ -2890,6 +3013,25 @@ struct SettingsAppView: View {
     }
 
     @ViewBuilder private var advanced: some View {
+            SettingsCard(title: "Phones") {
+                Text("Android lives in a phone that andross keeps. One is enough for most people; another gives a clean start.")
+                    .font(.footnote).foregroundStyle(Color.slateTextDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .devices }
+                } label: {
+                    HStack {
+                        Text(model.avds.count == 1 ? "1 phone" : "\(model.avds.count) phones")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                    .font(.callout)
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
             SettingsCard(title: "Window") {
                 prefToggle("Keep the phone inside this window",
                            "Turn off to give the phone a window of its own.",

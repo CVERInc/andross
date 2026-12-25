@@ -42,7 +42,8 @@ public struct LogBuffer: Sendable {
 public struct HomeApp: Codable, Hashable, Sendable, Identifiable {
     public let packageName: String
     public let userId: Int
-    /// The profile's name, for the second copy; nil for the foreground user's own.
+    /// Whose copy this is. nil while there is only one profile: with nothing
+    /// to tell it apart from, a name would only be noise.
     public let profileName: String?
     public var id: String { "\(userId):\(packageName)" }
 
@@ -53,19 +54,74 @@ public struct HomeApp: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// Everything reachable without switching users: the foreground user's apps,
-/// then — when that is the owner — the apps of the profiles running beside it.
+/// Every profile's apps, in the order Android lists the profiles. Which one
+/// is in front on the phone doesn't matter here: opening an app brings its
+/// profile forward.
 public func homeApps(users: [EmulatorManager.AndroidUser],
-                     currentUserId: Int,
                      packages: (Int) -> [String]) -> [HomeApp] {
-    var apps = packages(currentUserId).map { HomeApp(packageName: $0, userId: currentUserId) }
-    guard currentUserId == 0 else { return apps }
-    for profile in users where profile.isProfile {
-        apps += packages(profile.userId).map {
-            HomeApp(packageName: $0, userId: profile.userId, profileName: profile.name)
+    // A phone that hasn't answered yet still has its first profile.
+    guard users.count > 1 else {
+        return packages(users.first?.userId ?? 0).map { HomeApp(packageName: $0, userId: users.first?.userId ?? 0) }
+    }
+    return users.flatMap { user in
+        packages(user.userId).map { HomeApp(packageName: $0, userId: user.userId, profileName: user.name) }
+    }
+}
+
+/// The apps of one profile, under its name.
+public struct ProfileShelf: Equatable, Sendable, Identifiable {
+    public let userId: Int
+    /// nil when it is the only one, and so needs no heading.
+    public let name: String?
+    public let apps: [HomeApp]
+    public var id: Int { userId }
+
+    public init(userId: Int, name: String?, apps: [HomeApp]) {
+        self.userId = userId
+        self.name = name
+        self.apps = apps
+    }
+}
+
+/// Home, one shelf per profile. `users` is what the running phone reports and
+/// includes profiles with no apps yet; with the phone off it is empty, and the
+/// shelves are whatever the remembered apps imply.
+public func profileShelves(users: [EmulatorManager.AndroidUser], apps: [HomeApp]) -> [ProfileShelf] {
+    if users.count > 1 {
+        return users.map { user in
+            ProfileShelf(userId: user.userId, name: user.name, apps: apps.filter { $0.userId == user.userId })
         }
     }
-    return apps
+    var order: [Int] = []
+    for app in apps where !order.contains(app.userId) { order.append(app.userId) }
+    return order.map { id in
+        let mine = apps.filter { $0.userId == id }
+        return ProfileShelf(userId: id, name: order.count > 1 ? mine.first?.profileName : nil, apps: mine)
+    }
+}
+
+/// What a profile is called. Android only lets a system app rename one, so
+/// the name people give lives with andross; a profile made here keeps the name
+/// it was made with, and the first one starts as "Personal".
+public func profileName(userId: Int, androidName: String, given: String?) -> String {
+    if let given, !given.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return given }
+    return userId == 0 ? "Personal" : androidName
+}
+
+/// The profile that has to be in front on the phone for an app of `userId`
+/// to open: a profile that runs beside the first shows on the first's screen.
+public func profileInFront(for userId: Int, users: [EmulatorManager.AndroidUser]) -> Int {
+    users.first { $0.userId == userId }?.isProfile == true ? 0 : userId
+}
+
+/// Apps another profile has and this one doesn't: what "+" can offer.
+public func appsToAdd(to userId: Int, apps: [HomeApp]) -> [String] {
+    let mine = Set(apps.filter { $0.userId == userId }.map(\.packageName))
+    var offered: [String] = []
+    for app in apps where app.userId != userId && !mine.contains(app.packageName) && !offered.contains(app.packageName) {
+        offered.append(app.packageName)
+    }
+    return offered
 }
 
 /// Where a phone gets its apps.
