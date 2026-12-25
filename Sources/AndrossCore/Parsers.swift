@@ -1,19 +1,8 @@
 import Foundation
 
-/// Pure output parsers for Android tooling (avdmanager / adb / pm / du).
+/// Pure output parsers for Android tooling (adb / pm / du).
 /// Kept side-effect free so they can be unit-tested without a device.
 public enum AndrossParse {
-    /// Parse `avdmanager list avd` output into AVD names.
-    public static func avdNames(from output: String) -> [String] {
-        var names: [String] = []
-        for line in output.components(separatedBy: .newlines) {
-            guard let range = line.range(of: "Name:") else { continue }
-            let name = line[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !name.isEmpty { names.append(name) }
-        }
-        return names
-    }
-
     /// Parse `adb devices` output into emulator serials (e.g. "emulator-5554").
     /// Only returns devices in the "device" state (booted enough for adb).
     public static func emulatorSerials(from output: String) -> [String] {

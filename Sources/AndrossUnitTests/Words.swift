@@ -14,19 +14,9 @@ enum Words {
         "purge", "purging", "aosp", "headless", "homebrew", "brew", "java",
     ]
 
-    /// Sentences that may keep a banned word, each with its reason. This list
-    /// is meant to get shorter.
-    static let allowed: [String: String] = [
-        // Until andross installs Android by itself, these are things on the
-        // person's Mac that it put there, and removing them has to name them.
-        "Remove Android (installed with Homebrew)": "names what is removed",
-        "Remove Java (installed with Homebrew)": "names what is removed",
-        "Removing Java…": "names what is removed",
-        "Installing Java…": "names what is installed",
-        "Homebrew is needed to install the missing components — see brew.sh.": "the only way forward today",
-        "Java": "names what is missing",
-        "Homebrew": "names what is missing",
-    ]
+    /// Sentences that may keep a banned word, each with its reason. Empty
+    /// since andross installs Android by itself; it is meant to stay so.
+    static let allowed: [String: String] = [:]
 
     /// Every string literal on a line, including those inside another one's
     /// `\(…)`: a default such as `\(name ?? "Owner")` is shown to people too.
