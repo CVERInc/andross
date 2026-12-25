@@ -163,6 +163,19 @@ public final class EmulatorManager: Sendable {
             .sorted()
     }
 
+    /// Give a phone another name to show. Only that line of its settings
+    /// changes; the phone's folder, and everything that goes by it, stays.
+    /// A running phone can be renamed: it read its settings when it started
+    /// and does not write them back (seen 2026-12-25).
+    @discardableResult
+    public func renamePhone(_ id: String, to name: String) -> Bool {
+        let config = phonesFolder.appendingPathComponent("\(id).avd/config.ini")
+        guard let text = try? String(contentsOf: config, encoding: .utf8) else { return false }
+        let renamed = AndrossParse.phoneSettings(text, renamedTo: name)
+        guard renamed != text else { return true }
+        return (try? renamed.write(to: config, atomically: true, encoding: .utf8)) != nil
+    }
+
     /// Map each AVD id to the human name to show for it, read from the AVD's
     /// config.ini (`avd.ini.displayname`). Ids with no stored display name map
     /// to themselves, so a caller can always resolve *some* name.

@@ -738,6 +738,18 @@ final class AppModel: ObservableObject {
 
     /// Give a profile the name people know it by. An empty name gives it back
     /// the one it had.
+    /// Give a phone another name. An empty one changes nothing: a phone
+    /// with no name would show the name of its folder.
+    func renamePhone(_ id: String, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != displayName(for: id) else { return }
+        Task {
+            let ok = await Task.detached { EmulatorManager.shared.renamePhone(id, to: trimmed) }.value
+            if !ok { self.log("[\(self.displayName(for: id))] couldn't be renamed: its settings couldn't be written.") }
+            await self.loadPhones()
+        }
+    }
+
     func renameProfile(id: Int, to name: String) {
         guard !activeDeviceName.isEmpty else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2437,7 +2449,7 @@ struct ContentView: View {
                             // for daily. Upkeep lives in Settings. Labels reveal
                             // on hover.
                             HStack(spacing: model.isLandscape ? 40 : 16) {
-                                dockIcon(title: "Android", icon: "play.display", showLabel: dockHovering) {
+                                dockIcon(title: "Android", icon: "iphone", showLabel: dockHovering) {
                                     model.openPhone()
                                 }
                                 .disabled(model.boot != nil)
@@ -2903,6 +2915,14 @@ struct ContentView: View {
 struct DevicesAppView: View {
     @ObservedObject var model: AppModel
     @Binding var showCreateSheet: Bool
+    /// The phone whose name is being typed, and what has been typed.
+    @State private var renaming: String? = nil
+    @State private var draft = ""
+
+    private func commitName() {
+        if let id = renaming { model.renamePhone(id, to: draft) }
+        renaming = nil
+    }
     
     var body: some View {
         VStack(spacing: 16) {
@@ -2931,73 +2951,94 @@ struct DevicesAppView: View {
                     HStack {
                         Image(systemName: "iphone")
                             .foregroundStyle(isRunning ? Color.androidGreen : Color.slateTextDim)
-                        Text(model.displayName(for: name))
-                            .font(.body)
-                        Spacer()
-
-                        if isRunning {
-                            // The pill is the way back into a running phone —
-                            // tap it to open the screen instead of hunting for
-                            // the toolbar button.
+                        if renaming == name {
+                            TextField("Name", text: $draft)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(commitName)
+                            Button("Done", action: commitName)
+                                .controlSize(.small)
+                        } else {
+                            Text(model.displayName(for: name))
+                                .font(.body)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Button {
-                                model.showRunningPhone(name)
+                                commitName()
+                                draft = model.displayName(for: name)
+                                renaming = name
                             } label: {
-                                HStack(spacing: 3) {
-                                    Text("Running").font(.caption2).bold()
-                                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
-                                }
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.androidGreen.opacity(0.2))
-                                .foregroundStyle(Color.androidGreen)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                Image(systemName: "pencil").frame(width: 22, height: 22).contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .help("Show this phone's screen")
-                        } else if model.boot?.avdName == name {
-                            Button("Starting…") {
-                                withAnimation(.easeOut(duration: 0.15)) { model.activeApp = nil }
-                            }
-                            .font(.caption)
                             .buttonStyle(.plain)
                             .foregroundStyle(Color.slateTextDim)
-                            .help("Show how it's going")
-                        } else {
-                            // Launch button
-                            Button {
-                                model.launchPhone(name)
-                            } label: {
-                                Text("Launch")
-                                    .font(.caption).bold()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            // One phone at a time: everything follows the one that is on.
-                            .disabled(model.boot != nil || !model.runningAVDNames.isEmpty)
-                            .help(model.runningAVDNames.isEmpty ? "Start this phone" : "Shut down the running phone first")
-                        }
+                            .help("Rename")
+                            .accessibilityLabel("Rename \(model.displayName(for: name))")
+                            Spacer()
 
-                        // A running phone can be turned off; one that is off
-                        // can be deleted.
-                        if isRunning {
-                            Button { model.shutDownPhone() } label: {
-                                Image(systemName: "power").foregroundStyle(Color.slateRed)
+                            if isRunning {
+                                // The pill is the way back into a running phone —
+                                // tap it to open the screen instead of hunting for
+                                // the toolbar button.
+                                Button {
+                                    model.showRunningPhone(name)
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text("Running").font(.caption2).bold()
+                                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                                    }
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.androidGreen.opacity(0.2))
+                                    .foregroundStyle(Color.androidGreen)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Show this phone's screen")
+                            } else if model.boot?.avdName == name {
+                                Button("Starting…") {
+                                    withAnimation(.easeOut(duration: 0.15)) { model.activeApp = nil }
+                                }
+                                .font(.caption)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.slateTextDim)
+                                .help("Show how it's going")
+                            } else {
+                                // Launch button
+                                Button {
+                                    model.launchPhone(name)
+                                } label: {
+                                    Text("Launch")
+                                        .font(.caption).bold()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                // One phone at a time: everything follows the one that is on.
+                                .disabled(model.boot != nil || !model.runningAVDNames.isEmpty)
+                                .help(model.runningAVDNames.isEmpty ? "Start this phone" : "Shut down the running phone first")
                             }
-                            .buttonStyle(.plain)
-                            .disabled(model.boot != nil)
-                            .help("Shut down — it keeps its apps and data")
-                            .accessibilityLabel("Shut Down")
-                        } else {
-                            Button {
-                                model.selectedAVD = name
-                                model.deleteSelected()
-                            } label: {
-                                Image(systemName: "trash")
-                                    .foregroundStyle(Color.slateRed)
+
+                            // A running phone can be turned off; one that is off
+                            // can be deleted.
+                            if isRunning {
+                                Button { model.shutDownPhone() } label: {
+                                    Image(systemName: "power").foregroundStyle(Color.slateRed)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.boot != nil)
+                                .help("Shut down — it keeps its apps and data")
+                                .accessibilityLabel("Shut Down")
+                            } else {
+                                Button {
+                                    model.selectedAVD = name
+                                    model.deleteSelected()
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(Color.slateRed)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.boot != nil)
+                                .help("Delete this phone")
+                                .accessibilityLabel("Delete")
                             }
-                            .buttonStyle(.plain)
-                            .disabled(model.boot != nil)
-                            .help("Delete this phone")
-                            .accessibilityLabel("Delete")
                         }
                     }
                     .padding(10)
