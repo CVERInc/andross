@@ -68,7 +68,7 @@ with no phones and no engine; sizes read from Google's package list.
 | 1 | to their app | First launch said "No apps yet. Drop an .apk file" to someone who has no phone; the way forward was two screens away. Home now says what andross is and has one button. | done |
 | 2 | to their app | Creating asked for a name before it would start. The first one is named already. | done |
 | 3 | to their app | Without Homebrew the only help was the text "see brew.sh", and "Create your first phone" still looked ready. andross now downloads Android itself: Google's package list says which three files, each is checked against the list's checksum, and the phone's settings are written directly. Nothing has to be on the Mac first. | done |
-| 4 | to their app | Progress was a console: raw `sdkmanager` lines under a spinner, opening on yesterday's lines. Now a bar and one sentence ("Downloading Android: 839.5 MB of 1.99 GB"). Still more than one step from the card to the store. | half |
+| 4 | to their app | Progress was a console: raw `sdkmanager` lines under a spinner, opening on yesterday's lines. Now a bar and one sentence ("Downloading Android: 839.5 MB of 1.99 GB"). The card's button now starts at once, asking for nothing but Google's terms, and a first phone ends started with the store open: 26 s from the press to the Play Store in front when Android was already on the Mac. What a name, another Android, a tablet or more storage need is behind "More Options…". The card states the download and the room in numbers ("Downloads 1.99 GB of Android from Google. Needs 14.68 GB free; this Mac has 22.07 GB."). A download that fails offers to try again, and terms agreed to once are not asked for twice. | done |
 | 5 | to their app | Google's license terms were accepted on the person's behalf, by piping fifty `y`. Now asked before any download, and the dialog shows the terms themselves, as Google's list gives them for exactly what is about to be downloaded: the Android with Google Play comes under different terms from the rest, which a link to one web page did not show. | done |
 | 6 | to their app | 24 strings shown to people used banned words (AVD, SDK, Homebrew, JRE, emulator, virtual device, purge). Reworded; the check that now guards them found the 24th. | done |
 | 7 | messages | Works, measured: about 1 s, with the app not running and the phone 29 s after start. | done |
@@ -153,7 +153,13 @@ removes only what andross put there, and phones go to the Trash.
    short of room for a download (short for a first start was run, see 19), a network that drops by itself (the stop was made
    by ending andross), a name that clashes, an emulator too old for its
    Android. Not handled: two copies of andross downloading at once.
-4. One step from the card to the store, with progress in words: 4.
+4. One step from the card to the store, with progress in words: 4. Done.
+   Run: the press with Android on the Mac (above); with Google's list made
+   unreachable, the refusal, "Try Again" once the list was back, and the
+   terms after it, declined, leaving nothing behind. Not run: the press on a
+   Mac with no Android through to the store in one go (each half was run:
+   download to a phone in step 3, phone to the store here), and a download
+   that fails halfway and is tried again from the dialog.
 5. Staying reachable: 8, 9, 14, 16.
 
 ## Where the limit is

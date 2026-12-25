@@ -419,7 +419,12 @@ final class AppModel: ObservableObject {
     }
     
     func refreshAVDs() {
-        Task.detached(priority: .userInitiated) {
+        Task { await loadPhones() }
+    }
+
+    /// The same, for a caller that goes on to use the list.
+    func loadPhones() async {
+        await Task.detached(priority: .userInitiated) {
             let list = EmulatorManager.shared.listAVDs()
             let names = EmulatorManager.shared.avdDisplayNames(for: list)
             let images = Dictionary(uniqueKeysWithValues: Set(list).compactMap { name in
@@ -440,7 +445,7 @@ final class AppModel: ObservableObject {
                     self.cachedApps = []
                 }
             }
-        }
+        }.value
         refreshIdentities()
     }
     
@@ -1364,13 +1369,18 @@ final class AppModel: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    private func presentNoDownload(_ text: String) {
+    ///
+    /// With `retry`, the first button tries again and the answer is true
+    /// when it was chosen.
+    @discardableResult
+    private func presentNoDownload(_ text: String, retry: Bool = false) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Android can't be downloaded right now"
         alert.informativeText = text
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        if retry { alert.addButton(withTitle: "Try Again") }
+        alert.addButton(withTitle: retry ? "Cancel" : "OK")
+        return alert.runModal() == .alertFirstButtonReturn && retry
     }
 
     /// Run a dialog from the run loop itself. One opened from inside a main
@@ -1394,57 +1404,87 @@ final class AppModel: ObservableObject {
         let manager = EmulatorManager.shared
         guard manager.needsDownload(tag: tag, apiLevel: apiLevel) else { return true }
         guard !isCreating else { return false }
-        progressMessage = "Asking Google what to download…"
-        progressDetail = ""
-        progressFraction = nil
         isCreating = true
         defer { isCreating = false }
 
-        let plan: AndroidDownloadPlan
-        switch await manager.downloadPlan(tag: tag, apiLevel: apiLevel) {
-        case .plan(let found): plan = found
-        case .unreachable:
-            await askOutsideJobs { self.presentNoDownload("Google's download server didn't answer. Check the network connection and try again.") }
-            return false
-        case .notOffered:
-            await askOutsideJobs { self.presentNoDownload("Google isn't offering this version of Android at the moment. Try another one.") }
-            return false
-        }
-        if plan.replaces("emulator"), manager.emulatorInstalled, activeSerial != nil {
-            await askOutsideJobs { self.presentNoDownload("This version needs a newer copy of what runs Android, and that can't be swapped while Android is on. Turn Android off and try again.") }
-            return false
-        }
-        // Room for what arrives, and for the first start that follows.
-        let needed = plan.unpackedBytes + startNeeds
-        let free = manager.availableDiskBytes()
-        if free < needed {
-            await askOutsideJobs { self.presentDiskShortage(action: "Downloading Android and starting it", needed: needed, free: free) }
-            return false
-        }
-        guard await askOutsideJobs({ self.agreesToGoogleTerms(for: plan) }) else { return false }
+        // Terms already agreed to in this attempt are not asked again when
+        // a download is tried once more.
+        var agreedTerms: [String]? = nil
+        while true {
+            progressMessage = "Asking Google what to download…"
+            progressDetail = ""
+            progressFraction = nil
 
-        progressMessage = headline
-        let failure = await manager.download(plan, onDownload: { done, total in
-            Task { @MainActor in
-                self.progressFraction = total > 0 ? Double(done) / Double(total) : nil
-                self.progressDetail = "Downloading Android: \(humanBytes(done)) of \(humanBytes(total))"
+            let plan: AndroidDownloadPlan
+            switch await manager.downloadPlan(tag: tag, apiLevel: apiLevel) {
+            case .plan(let found):
+                plan = found
+                // What the screens that state the size go by, in case they
+                // asked while the list could not be reached.
+                plannedDownload = ("\(tag) \(apiLevel)", found.totalBytes)
+            case .unreachable:
+                if await askOutsideJobs({ self.presentNoDownload("Google's download server didn't answer. Check the network connection.", retry: true) }) { continue }
+                return false
+            case .notOffered:
+                await askOutsideJobs { self.presentNoDownload("Google isn't offering this version of Android at the moment. Try another one.") }
+                return false
             }
-        }, onProgress: { progress, transient in
-            Task { @MainActor in
-                self.log(progress, transient: transient)
-                self.progressDetail = progress
-                self.progressFraction = nil
+            if plan.replaces("emulator"), manager.emulatorInstalled, activeSerial != nil {
+                await askOutsideJobs { self.presentNoDownload("This version needs a newer copy of what runs Android, and that can't be swapped while Android is on. Turn Android off and try again.") }
+                return false
             }
-        })
-        if let failure {
-            await askOutsideJobs { self.presentNoDownload(failure.sentence) }
+            // Room for what arrives, and for the first start that follows.
+            let needed = plan.unpackedBytes + startNeeds
+            let free = manager.availableDiskBytes()
+            if free < needed {
+                await askOutsideJobs { self.presentDiskShortage(action: "Downloading Android and starting it", needed: needed, free: free) }
+                return false
+            }
+            if agreedTerms != plan.licenses {
+                guard await askOutsideJobs({ self.agreesToGoogleTerms(for: plan) }) else { return false }
+                agreedTerms = plan.licenses
+            }
+
+            progressMessage = headline
+            let failure = await manager.download(plan, onDownload: { done, total in
+                Task { @MainActor in
+                    self.progressFraction = total > 0 ? Double(done) / Double(total) : nil
+                    self.progressDetail = "Downloading Android: \(humanBytes(done)) of \(humanBytes(total))"
+                }
+            }, onProgress: { progress, transient in
+                Task { @MainActor in
+                    self.log(progress, transient: transient)
+                    self.progressDetail = progress
+                    self.progressFraction = nil
+                }
+            })
+            guard let failure else { return true }
+            guard await askOutsideJobs({ self.presentNoDownload(failure.sentence, retry: true) }) else { return false }
         }
-        return failure == nil
+    }
+
+    /// What a phone is unless something else is asked for.
+    func resetCreateChoices() {
+        newType = EmulatorManager.SystemType.googlePlay.rawValue
+        newProfile = EmulatorManager.DeviceProfile.phonePortrait.rawValue
+        newAPILevel = EmulatorManager.defaultAPILevel
+        newStorageGiB = EmulatorManager.defaultStorageGiB
+    }
+
+    /// The one button of a first launch: nothing asked but Google's terms,
+    /// and it ends with the store open.
+    func getStarted() {
+        resetCreateChoices()
+        newName = "Android"
+        createNewPhone()
     }
 
     func createNewPhone() {
         let displayName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !displayName.isEmpty else { return }
+        // A first phone is somebody on the way to their app: it is started
+        // and the store opened. A further one is left as it is made.
+        let first = avds.isEmpty
 
         // The user's text is the display name; derive a clean, unique id for
         // the tools (avdmanager only accepts [a-zA-Z0-9._-]).
@@ -1488,8 +1528,10 @@ final class AppModel: ObservableObject {
             self.isCreating = false
             if ok {
                 self.newName = ""
-                self.refreshAVDs()
+                self.resetCreateChoices()
                 self.selectedAVD = id
+                await self.loadPhones()
+                if first, type == .googlePlay, self.targetPhone == id { self.openAppSource() }
             } else {
                 self.presentCreateFailure(displayName: displayName)
             }
@@ -2367,8 +2409,11 @@ struct ContentView: View {
                                 // Until the first look at what exists, nothing:
                                 // neither "none" nor "no apps" is known yet.
                                 if model.phonesLoaded {
-                                    HelloCard { showCreateSheet = true }
+                                    HelloCard(note: helloNote, tight: createSpaceTight,
+                                              start: { model.getStarted() },
+                                              options: { showCreateSheet = true })
                                         .padding(.horizontal, 24)
+                                        .onAppear { model.refreshCreatePreflight() }
                                 }
                                 Spacer()
                             } else if model.homeApps.isEmpty, model.shelves.count <= 1 {
@@ -2576,6 +2621,7 @@ struct ContentView: View {
                         showCreateSheet = false
                         showAdvancedCreate = false
                         model.newName = ""
+                        model.resetCreateChoices()
                     }
                     .buttonStyle(.borderless)
 
@@ -2748,6 +2794,15 @@ struct ContentView: View {
         guard createNeedsDownload else { return "Already downloaded, \(needs)\(free)" }
         guard let bytes = createDownloadBytes else { return "Downloads Android from Google, \(needs)\(free)" }
         return "Downloads \(humanBytes(bytes)), \(needs)\(free)"
+    }
+
+    /// The same, for somebody who has not met a phone yet.
+    private var helloNote: String {
+        let room = model.freeDiskBytes == .max ? "Needs \(humanBytes(createSpaceNeeded)) free."
+            : "Needs \(humanBytes(createSpaceNeeded)) free; this Mac has \(humanBytes(model.freeDiskBytes))."
+        guard createNeedsDownload else { return "Android is already on this Mac. \(room)" }
+        guard let bytes = createDownloadBytes else { return "Downloads Android from Google the first time." }
+        return "Downloads \(humanBytes(bytes)) of Android from Google. \(room)"
     }
 
     /// True when free space is below what this create would need — the hint
@@ -2957,7 +3012,12 @@ struct DevicesAppView: View {
 /// What andross is, and the one way in. Shown on home while there is no
 /// Android to show apps from.
 struct HelloCard: View {
+    /// What starting costs, in the numbers known so far.
+    let note: String
+    let tight: Bool
     let start: () -> Void
+    /// The same with choices: another Android, a tablet, more storage.
+    let options: () -> Void
 
     var body: some View {
         VStack(spacing: 14) {
@@ -2981,9 +3041,14 @@ struct HelloCard: View {
             .buttonStyle(.borderedProminent)
             .tint(.androidGreen)
             .controlSize(.large)
-            Text("Downloads Android from Google the first time — about 2 GB.")
-                .font(.caption).foregroundStyle(Color.slateTextDim)
+            Text(note)
+                .font(.caption).foregroundStyle(tight ? Color.slateRed : Color.slateTextDim)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("More Options…", action: options)
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Color.androidGreen)
         }
         .frame(maxWidth: .infinity)
     }
