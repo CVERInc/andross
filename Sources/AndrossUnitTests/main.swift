@@ -161,6 +161,14 @@ expectEqual(digest(Array(burst.prefix(2)) + [burst[0]]), [.single(burst[1]), .si
 expectEqual(digest(Array(burst.prefix(3)) + [NotificationPost(key: "p", packageName: "a", userId: 11)]).count, 4,
             "two copies of one app are never counted together")
 
+// MARK: app source
+
+let playImage = "system-images/android-34/google_apis_playstore/arm64-v8a"
+expectEqual(AppSource(systemImage: playImage, packages: []), .playStore, "a Google Play phone offers the Play Store")
+expectEqual(AppSource(systemImage: "system-images/android-34/default/arm64-v8a", packages: ["com.aurora.store"]), .aurora,
+            "an open-source phone offers the store it has")
+expectEqual(AppSource(systemImage: nil, packages: ["a"]).packageName, nil, "a blank phone takes files")
+
 // MARK: home watch
 
 func closes(forApp: Bool, _ seen: [String?]) -> [Bool] {

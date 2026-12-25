@@ -658,17 +658,22 @@ public final class EmulatorManager: Sendable {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: avdRoot.path) else { return [] }
         var used = Set<String>()
         for entry in entries where entry.hasSuffix(".avd") {
-            let config = avdRoot.appendingPathComponent(entry).appendingPathComponent("config.ini")
-            guard let text = try? String(contentsOf: config, encoding: .utf8) else { continue }
-            for line in text.components(separatedBy: .newlines) where line.hasPrefix("image.sysdir.1=") {
-                let value = String(line.dropFirst("image.sysdir.1=".count))
-                    .trimmingCharacters(in: .whitespaces)
-                let normalised = value.hasSuffix("/") ? String(value.dropLast()) : value
-                if !normalised.isEmpty { used.insert(normalised) }
-                break
-            }
+            if let sysdir = systemImageSysdir(ofAVD: String(entry.dropLast(4))) { used.insert(sysdir) }
         }
         return used
+    }
+
+    /// The system image one phone is built on, e.g.
+    /// `system-images/android-34/google_apis_playstore/arm64-v8a`.
+    public func systemImageSysdir(ofAVD name: String) -> String? {
+        let config = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".android/avd/\(name).avd/config.ini")
+        guard let text = try? String(contentsOf: config, encoding: .utf8),
+              let line = text.components(separatedBy: .newlines).first(where: { $0.hasPrefix("image.sysdir.1=") })
+        else { return nil }
+        let value = line.dropFirst("image.sysdir.1=".count).trimmingCharacters(in: .whitespaces)
+        let normalised = value.hasSuffix("/") ? String(value.dropLast()) : value
+        return normalised.isEmpty ? nil : normalised
     }
 
     /// Remove a system image via sdkmanager, then tidy the now-empty

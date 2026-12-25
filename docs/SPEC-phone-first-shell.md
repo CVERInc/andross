@@ -75,6 +75,11 @@ catch). Fix the mix, not the dock: give each layer one job.
    This is also what shrinks the dock to two — the rhythm clash resolves as a
    side effect of putting each thing in its right layer.
 
+> **As built since (2026-12-25):** the dock has four tiles after all — Android,
+> Phones, the phone's app store, Settings. Two looked empty. What changed is what
+> earns a tile: only what is reached for daily. Storage and System folded into
+> Settings, mostly under Advanced; shutting down sits on the phone's row in Phones.
+
 ## Phase 4 — The journey: empty → running, one path
 
 The flow that stuck the maintainer. Home is the only stage; no surface-hopping.

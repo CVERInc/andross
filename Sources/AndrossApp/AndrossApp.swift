@@ -136,11 +136,12 @@ final class AppModel: ObservableObject {
     /// every visible surface resolves through here via `displayName(for:)`.
     @Published var avdDisplayNames: [String: String] = [:]
     @Published var selectedAVD: String?
-    /// Installed Android system images (Storage tile), and the sysdir prefixes
+    /// Installed Android system images (Settings), and the sysdir prefixes
     /// currently in use by an AVD so those can't be reclaimed out from under a
     /// phone.
     @Published var systemImages: [InstalledImage] = []
     @Published var imagesInUse: Set<String> = []
+    @Published var systemImageOfPhone: [String: String] = [:]
     @Published var logs: [String] = []
     @Published var isCreating = false
     @Published var progressMessage = ""
@@ -220,9 +221,7 @@ final class AppModel: ObservableObject {
     // grid belongs to the user's own Android apps.
     enum ActiveApp: String, CaseIterable, Sendable {
         case devices
-        case storage
         case settings
-        case system
         case screen
     }
 
@@ -322,8 +321,12 @@ final class AppModel: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let list = EmulatorManager.shared.listAVDs()
             let names = EmulatorManager.shared.avdDisplayNames(for: list)
+            let images = Dictionary(uniqueKeysWithValues: Set(list).compactMap { name in
+                EmulatorManager.shared.systemImageSysdir(ofAVD: name).map { (name, $0) }
+            })
             await MainActor.run {
                 self.avds = list
+                self.systemImageOfPhone = images
                 self.avdDisplayNames = names
                 if self.selectedAVD == nil {
                     self.selectedAVD = list.first
@@ -415,8 +418,8 @@ final class AppModel: ObservableObject {
         logs = logBuffer.lines
     }
     
-    /// Load the installed system images and which are in use, for the Storage
-    /// tile's reclaim list.
+    /// Load the installed system images and which are in use, for the reclaim
+    /// list in Settings.
     func refreshSystemImages() {
         Task.detached(priority: .userInitiated) {
             let images = EmulatorManager.shared.installedSystemImages()
@@ -581,15 +584,15 @@ final class AppModel: ObservableObject {
 
     func switchIdentity(id: Int) {
         guard let serial = activeSerial else { return }
-        log("Switching screen display focus to identity ID: \(id)...")
+        log("Switching profile…")
         Task.detached(priority: .userInitiated) {
             let ok = EmulatorManager.shared.switchUser(serial: serial, id: id)
             await MainActor.run {
                 if ok {
-                    self.log("Identity switched successfully.")
+                    self.log("Profile switched.")
                     self.refreshIdentities()
                 } else {
-                    self.log("Failed to switch identity.")
+                    self.log("Couldn't switch profile.")
                 }
             }
         }
@@ -615,10 +618,10 @@ final class AppModel: ObservableObject {
             let ok = EmulatorManager.shared.deleteUser(serial: serial, id: id)
             await MainActor.run {
                 if ok {
-                    self.log("Identity removed successfully.")
+                    self.log("Profile erased.")
                     self.refreshIdentities()
                 } else {
-                    self.log("Failed to remove identity.")
+                    self.log("Couldn't erase the profile.")
                 }
             }
         }
@@ -762,6 +765,46 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The phone the dock acts on: the running one, else the one that would start.
+    private var targetPhone: String? {
+        resolveTargetDevice(isRunning: activeSerial != nil, activeDeviceName: activeDeviceName,
+                            selectedAVD: selectedAVD, avds: avds)
+    }
+
+    /// Dock: the phone itself, started first if it is off.
+    func openPhone() {
+        if activeSerial != nil {
+            openScreen()
+        } else if let name = targetPhone {
+            launchPhone(name)
+        } else {
+            activeApp = .devices
+        }
+    }
+
+    var appSource: AppSource {
+        // Before there is a phone, the store the next one gets by default.
+        guard let name = targetPhone else { return .playStore }
+        return AppSource(systemImage: systemImageOfPhone[name], packages: homeApps.map(\.packageName))
+    }
+
+    /// Dock: get more apps, from whatever this phone has.
+    func openAppSource() {
+        guard targetPhone != nil else {
+            activeApp = .devices
+            return
+        }
+        if let store = appSource.packageName {
+            let app = HomeApp(packageName: store, userId: activeSerial == nil ? 0 : activeIdentityId)
+            if activeSerial != nil { launchApp(app) } else { bootAndLaunch(app) }
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "apk")].compactMap { $0 }
+        panel.prompt = "Install"
+        if panel.runModal() == .OK, let url = panel.url { handleIncomingAPK(url) }
+    }
+
     /// Jump back into an already-running phone: resolve its serial (it may not
     /// be the currently-active one) and open its screen.
     func showRunningPhone(_ name: String) {
@@ -805,6 +848,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func shutDownPhone() {
+        log("Shutting the phone down…")
+        Task.detached(priority: .userInitiated) {
+            let count = EmulatorManager.shared.stopAll()
+            await MainActor.run {
+                self.log(count > 0 ? "Phone shut down." : "No phone is running.")
+                self.refreshIdentities()
+            }
+        }
+    }
+
     /// Toggle headed/headless mode and reboot the phone if running.
     func toggleHeadedHeadless() {
         guard boot == nil else { return }
@@ -818,7 +872,7 @@ final class AppModel: ObservableObject {
         let targetHeadless = headlessBoot // Capture on the MainActor to prevent isolation compilation error
         
         if serial != nil {
-            log("Rebooting [\(name)] in \(targetHeadless ? "embedded" : "windowed") mode...")
+            log("Restarting [\(displayName(for: name))] \(targetHeadless ? "inside andross" : "in its own window")…")
             Task.detached(priority: .userInitiated) {
                 _ = EmulatorManager.shared.stopAll()
                 
@@ -834,7 +888,7 @@ final class AppModel: ObservableObject {
                 }
             }
         } else {
-            log("Configured phone boot mode to \(targetHeadless ? "embedded" : "windowed").")
+            log("Phones will open \(targetHeadless ? "inside andross" : "in their own window").")
         }
     }
 
@@ -2014,20 +2068,23 @@ struct ContentView: View {
                                 }
                             }
 
-                            // Dock: four fixed places, nothing else. Power moved to
-                            // the island (an action, not a place); Profiles fold into
-                            // Phones. Four steady tiles — the settled rhythm the
-                            // maintainer missed — with labels revealing on hover.
+                            // Dock: four steady tiles, and only what is reached
+                            // for daily. Upkeep lives in Settings. Labels reveal
+                            // on hover.
                             HStack(spacing: model.isLandscape ? 40 : 16) {
+                                dockIcon(title: "Android", icon: "play.display", showLabel: dockHovering) {
+                                    model.openPhone()
+                                }
+                                .disabled(model.boot != nil)
                                 dockIcon(title: "Phones", icon: "iphone", showLabel: dockHovering) {
                                     withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .devices }
                                 }
-                                dockIcon(title: "Storage", icon: "internaldrive", showLabel: dockHovering) {
-                                    withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .storage }
+                                let source = model.appSource
+                                dockIcon(title: source.packageName.map(AppCatalog.displayName) ?? "Add App",
+                                         icon: source == .files ? "plus.app" : "bag", showLabel: dockHovering) {
+                                    model.openAppSource()
                                 }
-                                dockIcon(title: "System", icon: "cpu", showLabel: dockHovering) {
-                                    withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .system }
-                                }
+                                .disabled(model.boot != nil)
                                 dockIcon(title: "Settings", icon: "gearshape", showLabel: dockHovering) {
                                     withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .settings }
                                 }
@@ -2246,9 +2303,7 @@ struct ContentView: View {
     private func activeAppTitle(_ app: AppModel.ActiveApp) -> String {
         switch app {
         case .devices: return "Phones"
-        case .storage: return "Storage"
         case .settings: return "Settings"
-        case .system: return "System"
         case .screen: return model.activeDeviceName.isEmpty ? "Screen" : model.activeDisplayName
         }
     }
@@ -2258,12 +2313,8 @@ struct ContentView: View {
         switch app {
         case .devices:
             DevicesAppView(model: model, showCreateSheet: $showCreateSheet)
-        case .storage:
-            StorageAppView(model: model)
         case .settings:
             SettingsAppView(model: model)
-        case .system:
-            SystemAppView(model: model)
         case .screen:
             ScreenAppView(model: model)
         }
@@ -2453,16 +2504,28 @@ struct DevicesAppView: View {
                             .disabled(model.boot != nil)
                         }
 
-                        // Delete button
-                        Button {
-                            model.selectedAVD = name
-                            model.deleteSelected()
-                        } label: {
-                            Image(systemName: "trash")
-                                .foregroundStyle(Color.slateRed)
+                        // A running phone can be turned off; one that is off
+                        // can be deleted.
+                        if isRunning {
+                            Button { model.shutDownPhone() } label: {
+                                Image(systemName: "power").foregroundStyle(Color.slateRed)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Shut down — it keeps its apps and data")
+                            .accessibilityLabel("Shut Down")
+                        } else {
+                            Button {
+                                model.selectedAVD = name
+                                model.deleteSelected()
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(Color.slateRed)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(model.boot != nil)
+                            .help("Delete this phone")
+                            .accessibilityLabel("Delete")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isRunning || model.boot != nil)
                     }
                     .padding(10)
                     .liquidGlassBackground(cornerRadius: 8, customBorderColor: isRunning ? Color.androidGreen.opacity(0.4) : Color.white.opacity(0.1))
@@ -2624,43 +2687,72 @@ struct SettingsCard<Content: View>: View {
     }
 }
 
-// APP VIEW: Storage — the space phones and apps take, and the way to reclaim it.
-struct StorageAppView: View {
+// APP VIEW: Settings — what people change up top, upkeep folded under Advanced.
+struct SettingsAppView: View {
     @ObservedObject var model: AppModel
+    @State private var showAdvanced = false
+    @State private var showStorageDetails = false
+
+    private var appVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "—"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            SettingsCard(title: "On this Mac") {
-                storageRow("andross app", model.hostAppSize)
-                Divider().background(Color.white.opacity(0.08))
-                storageRow("Phones", model.hostAvdSize)
-                Divider().background(Color.white.opacity(0.08))
-                storageRow("Temporary files", model.hostTempSize)
+            // Silent while healthy; a missing part comes first, with its fix.
+            if !(model.depStatus.java && model.depStatus.sdk) { engineCard }
 
-                if !model.appStorageStats.isEmpty {
-                    Divider().background(Color.white.opacity(0.14))
+            SettingsCard(title: "Notifications") {
+                prefToggle("Show Android notifications on this Mac",
+                           "For the apps on your home screen, while the phone is on.",
+                           $model.macNotifications)
+            }
+
+            SettingsCard(title: "Storage") {
+                storageRow("Phones", model.hostAvdSize)
+                foldRow("Details", isOpen: $showStorageDetails)
+                if showStorageDetails {
                     ForEach(model.appStorageStats, id: \.packageName) { app in
                         storageRow(AppCatalog.displayName(for: app.packageName),
                                    humanBytes(app.totalKnownSize), accent: true)
                             .help(app.packageName)
                     }
+                    storageRow("andross app", model.hostAppSize)
+                    storageRow("Temporary files", model.hostTempSize)
                 }
-
-                Button { model.refreshStorageStats() } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise").font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.slateTextDim)
-                .padding(.top, 2)
             }
             .onAppear { model.refreshStorageStats() }
 
+            foldRow("Advanced", isOpen: $showAdvanced)
+                .padding(.horizontal, 4)
+            if showAdvanced { advanced }
+
+            HStack {
+                Text("andross").font(.callout).foregroundStyle(Color.white.opacity(0.7))
+                Spacer()
+                Text("Version \(appVersion)").font(.callout).foregroundStyle(Color.slateTextDim)
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder private var advanced: some View {
+            SettingsCard(title: "Window") {
+                prefToggle("Keep the phone inside this window",
+                           "Turn off to give the phone a window of its own.",
+                           $model.headlessBoot)
+                Divider().background(Color.white.opacity(0.08))
+                prefToggle("Remember window position",
+                           "Reopen where you last left the window on screen.",
+                           $model.rememberWindowPosition)
+            }
+
             SettingsCard(title: "Android versions") {
                 if model.systemImages.isEmpty {
-                    Text("No system images installed yet. Creating a phone downloads the version it needs.")
+                    Text("None downloaded yet. Creating a phone downloads the version it needs.")
                         .font(.footnote).foregroundStyle(Color.slateTextDim)
                 } else {
-                    Text("Each Android version keeps a multi-GB system image on your Mac. Remove any you're not using — creating a phone re-downloads it.")
+                    Text("Each version takes a few GB. Remove any you're not using — creating a phone downloads it again.")
                         .font(.footnote).foregroundStyle(Color.slateTextDim)
                     ForEach(model.systemImages) { image in
                         Divider().background(Color.white.opacity(0.08))
@@ -2669,6 +2761,26 @@ struct StorageAppView: View {
                 }
             }
             .onAppear { model.refreshSystemImages() }
+
+            SettingsCard(title: "Activity") {
+                if model.logs.isEmpty {
+                    Text("Nothing here yet — phone and app actions show up as they happen.")
+                        .font(.callout).foregroundStyle(Color.slateTextDim)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(model.logs.enumerated()), id: \.offset) { _, line in
+                                Text(line).font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Color.white.opacity(0.85))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .frame(height: 160)
+                    Button("Clear") { model.clearLogs() }
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(Color.slateTextDim)
+                }
+            }
 
             SettingsCard(title: "Uninstall andross") {
                 Text("Choose what to remove from your Mac, then clean up. This can't be undone.")
@@ -2687,10 +2799,10 @@ struct StorageAppView: View {
 
                 Button(role: .destructive) {
                     let alert = NSAlert()
-                    alert.messageText = "Clean Uninstall andross?"
-                    alert.informativeText = "This permanently removes the selected components from your Mac. This cannot be undone."
+                    alert.messageText = "Uninstall andross?"
+                    alert.informativeText = "What you selected will be erased from this Mac. This can't be undone."
                     alert.alertStyle = .critical
-                    alert.addButton(withTitle: "Uninstall & Purge")
+                    alert.addButton(withTitle: "Uninstall")
                     alert.addButton(withTitle: "Cancel")
                     if alert.runModal() == .alertFirstButtonReturn {
                         model.runCleanUninstall()
@@ -2704,7 +2816,51 @@ struct StorageAppView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.slateRed)
             }
+    }
+
+    private var engineCard: some View {
+            SettingsCard(title: "Engine") {
+                dependencyRow(name: "Java runtime", active: model.depStatus.java)
+                Divider().background(Color.white.opacity(0.08))
+                dependencyRow(name: "Android engine", active: model.depStatus.sdk)
+                Divider().background(Color.white.opacity(0.08))
+                dependencyRow(name: "Homebrew", active: model.depStatus.brew)
+
+                if !model.depStatus.java || !model.depStatus.sdk {
+                    if model.depStatus.brew {
+                        Button { model.fixDependencies() } label: {
+                            HStack { Spacer()
+                                Label("Install Missing Components", systemImage: "wrench.and.screwdriver.fill")
+                                    .font(.caption).bold()
+                                Spacer() }
+                        }
+                        .buttonStyle(.borderedProminent).tint(.androidGreen).controlSize(.small)
+                        .padding(.top, 4)
+                    } else {
+                        Text("Homebrew is needed to install the missing components — see brew.sh.")
+                            .font(.footnote).foregroundStyle(Color.slateRed)
+                    }
+                }
+            }
+    }
+
+    private func foldRow(_ title: String, isOpen: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.18)) { isOpen.wrappedValue.toggle() }
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold())
+                    .rotationEffect(.degrees(isOpen.wrappedValue ? 90 : 0))
+            }
+            .font(.callout)
+            .foregroundStyle(Color.slateTextDim)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen.wrappedValue ? "Expanded" : "Collapsed")
     }
 
     private func storageRow(_ name: String, _ value: String, accent: Bool = false) -> some View {
@@ -2723,7 +2879,8 @@ struct StorageAppView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(AppCatalog.androidVersionName(apiLevel: image.apiLevel))
                     .foregroundStyle(Color.white.opacity(0.9))
-                Text(humanBytes(image.sizeBytes))
+                Text(humanBytes(image.sizeBytes)
+                     + (image.sysdirPrefix.contains("playstore") ? " · with Google Play" : " · without Google"))
                     .font(.caption).foregroundStyle(Color.slateTextDim)
             }
             Spacer()
@@ -2748,70 +2905,6 @@ struct StorageAppView: View {
         }
         .font(.callout)
     }
-}
-
-// APP VIEW: System — what's under the hood: the engine, the version, the log.
-struct SystemAppView: View {
-    @ObservedObject var model: AppModel
-
-    private var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "—"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsCard(title: "Engine") {
-                dependencyRow(name: "Java runtime", active: model.depStatus.java)
-                Divider().background(Color.white.opacity(0.08))
-                dependencyRow(name: "Android engine", active: model.depStatus.sdk)
-                Divider().background(Color.white.opacity(0.08))
-                dependencyRow(name: "Homebrew", active: model.depStatus.brew)
-
-                if !model.depStatus.java || !model.depStatus.sdk {
-                    if model.depStatus.brew {
-                        Button { model.fixDependencies() } label: {
-                            HStack { Spacer()
-                                Label("Install Missing Components", systemImage: "wrench.and.screwdriver.fill")
-                                    .font(.caption).bold()
-                                Spacer() }
-                        }
-                        .buttonStyle(.borderedProminent).tint(.androidGreen).controlSize(.small)
-                        .padding(.top, 4)
-                    } else {
-                        Text("Homebrew is needed to install the missing components — see brew.sh.")
-                            .font(.footnote).foregroundStyle(Color.slateRed)
-                    }
-                }
-            }
-
-            SettingsCard(title: "Activity") {
-                if model.logs.isEmpty {
-                    Text("Nothing here yet — phone and app actions show up as they happen.")
-                        .font(.callout).foregroundStyle(Color.slateTextDim)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(model.logs.enumerated()), id: \.offset) { _, line in
-                                Text(line).font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(Color.white.opacity(0.85))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                    .frame(height: 160)
-                    Button("Clear") { model.clearLogs() }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(Color.slateTextDim)
-                }
-            }
-
-            HStack {
-                Text("andross").font(.callout).foregroundStyle(Color.white.opacity(0.7))
-                Spacer()
-                Text("Version \(appVersion)").font(.callout).foregroundStyle(Color.slateTextDim)
-            }
-            .padding(.horizontal, 4)
-        }
-    }
 
     private func dependencyRow(name: String, active: Bool) -> some View {
         HStack {
@@ -2824,53 +2917,6 @@ struct SystemAppView: View {
                 .foregroundStyle(active ? Color.androidGreen : Color.slateRed)
         }
         .font(.callout)
-    }
-}
-
-// APP VIEW: Settings — real preferences only, no longer a kitchen sink.
-struct SettingsAppView: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsCard(title: "Window") {
-                prefToggle("Keep the phone inside this window",
-                           "Boots without a separate window — the phone lives here in the Screen view.",
-                           $model.headlessBoot)
-                Divider().background(Color.white.opacity(0.08))
-                prefToggle("Remember window position",
-                           "Reopen where you last left the window on screen.",
-                           $model.rememberWindowPosition)
-            }
-
-            SettingsCard(title: "Notifications") {
-                prefToggle("Show Android notifications on this Mac",
-                           "For the apps on your home screen, while the phone is on.",
-                           $model.macNotifications)
-            }
-
-            SettingsCard(title: "Power") {
-                Text("Turn the running phone off. It keeps its apps and data for next time.")
-                    .font(.footnote).foregroundStyle(Color.slateTextDim)
-
-                Button(role: .destructive) {
-                    model.log("Shutting the phone down…")
-                    Task.detached(priority: .userInitiated) {
-                        let count = EmulatorManager.shared.stopAll()
-                        await MainActor.run {
-                            model.log(count > 0 ? "Phone shut down." : "No phone is running.")
-                            model.refreshIdentities()
-                        }
-                    }
-                } label: {
-                    HStack { Spacer()
-                        Label("Shut Down Phone", systemImage: "stop.circle.fill").font(.callout).bold()
-                        Spacer() }
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.bordered).tint(.slateRed)
-            }
-        }
     }
 
     private func prefToggle(_ title: String, _ detail: String, _ isOn: Binding<Bool>) -> some View {

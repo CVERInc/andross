@@ -68,6 +68,32 @@ public func homeApps(users: [EmulatorManager.AndroidUser],
     return apps
 }
 
+/// Where a phone gets its apps.
+public enum AppSource: Equatable, Sendable {
+    case playStore
+    case aurora
+    /// No store on it: apps come in as .apk files.
+    case files
+
+    public var packageName: String? {
+        switch self {
+        case .playStore: return "com.android.vending"
+        case .aurora: return "com.aurora.store"
+        case .files: return nil
+        }
+    }
+
+    public init(systemImage: String?, packages: [String]) {
+        if systemImage?.contains("playstore") == true {
+            self = .playStore
+        } else if packages.contains("com.aurora.store") {
+            self = .aurora
+        } else {
+            self = .files
+        }
+    }
+}
+
 /// Resolve which AVD an action should target.
 ///
 /// When a phone is running and we know which AVD it booted from, prefer that;
