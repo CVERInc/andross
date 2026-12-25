@@ -97,13 +97,13 @@ public final class ScrcpyClient: @unchecked Sendable {
         let em = EmulatorManager.shared
         let push = em.adb(serial, ["push", jarURL.path, devicePushPath])
         guard push.ok else {
-            Ln.warn("scrcpy: adb push failed: \(push.stderr)")
+            Ln.warn("Couldn't send the screen helper to the phone: \(push.stderr)")
             return nil
         }
 
         let forward = em.adb(serial, ["forward", "tcp:0", "localabstract:\(socketName)"])
         guard forward.ok, let port = Int(forward.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            Ln.warn("scrcpy: adb forward failed: \(forward.stderr)")
+            Ln.warn("Couldn't reach the screen helper on the phone: \(forward.stderr)")
             return nil
         }
         forwardedPort = port
@@ -150,7 +150,7 @@ public final class ScrcpyClient: @unchecked Sendable {
         }
 
         guard let nameBytes = readExactly(fd: videoFD, count: 64) else {
-            Ln.warn("scrcpy: device name read failed")
+            Ln.warn("The screen helper on the phone didn't answer.")
             stop()
             return nil
         }

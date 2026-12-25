@@ -14,15 +14,20 @@ import Foundation
 /// an app that did open. Someone who opened the phone itself may stay there:
 /// the Play Store and Android's settings are reached no other way.
 public struct HomeWatch: Sendable {
-    private let openedForApp: Bool
     private var sawApp = false
 
-    public init(openedForApp: Bool) { self.openedForApp = openedForApp }
+    public init() {}
 
-    public mutating func shouldClose(foreground: String?, launcher: String) -> Bool {
+    /// `openedForApp` is asked every time: a visit that began on the phone
+    /// itself becomes a visit to an app when a notification is clicked.
+    public mutating func shouldClose(foreground: String?, launcher: String, openedForApp: Bool) -> Bool {
+        guard openedForApp else {
+            sawApp = false
+            return false
+        }
         guard let foreground else { return false }
         if foreground != launcher { sawApp = true }
-        return openedForApp && sawApp && foreground == launcher
+        return sawApp && foreground == launcher
     }
 }
 

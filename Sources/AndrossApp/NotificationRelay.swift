@@ -17,12 +17,19 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
     private var flush: Task<Void, Never>?
     private var settlingUntil = Date.distantPast
     private var shown: Set<String> = []
+    /// Taken back while it was still on its way to the Mac.
+    private var withdrawn: Set<String> = []
+    /// What each "5 new notifications" stands for, so it leaves with the last of them.
+    private var summaries: [String: Set<String>] = [:]
     private var toldRefused = false
 
     /// Long enough for an app to finish posting one message in two pieces.
     private static let gather: TimeInterval = 0.6
     /// How long the phone gets to catch up after the Mac wakes.
     private static let settleAfterWake: TimeInterval = 20
+    /// How long a message waits for a phone that has just come up to say which
+    /// apps it has.
+    private static let waitForApps: TimeInterval = 20
 
     private override init() {
         super.init()
@@ -40,6 +47,8 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
         flush = nil
         pending = []
         shown = []
+        withdrawn = []
+        summaries = [:]
         self.serial = serial
         guard let serial else { return }
         let feed = NotificationFeed(serial: serial) { event in
@@ -63,10 +72,18 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
             // Read on the phone is read on the Mac.
             pending.removeAll { $0.key == key }
             shown.remove(key)
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
+            if delivering { withdrawn.insert(key) }
+            var gone = [key]
+            for (summary, keys) in summaries where keys.contains(key) {
+                summaries[summary] = keys.count > 1 ? keys.subtracting([key]) : nil
+                if keys.count == 1 { gone.append(summary) }
+            }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: gone)
         case .posted(let post):
-            guard post.isWorthTelling, app(for: post.packageName, post.userId) != nil,
-                  !(post.alertsOnlyOnce && shown.contains(post.key)) else { return }
+            // Which apps speak up is decided when it is shown: a phone that has
+            // just come up hasn't listed its apps yet.
+            guard post.isWorthTelling, !(post.alertsOnlyOnce && shown.contains(post.key)) else { return }
+            withdrawn.remove(post.key)
             pending.append(post)
             scheduleFlush()
         }
@@ -83,17 +100,28 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
         let wait = max(Self.gather, settlingUntil.timeIntervalSinceNow)
         flush = Task {
             try? await Task.sleep(for: .seconds(wait))
+            let patience = Date().addingTimeInterval(Self.waitForApps)
+            while !Task.isCancelled, AppModel.shared.activeApps.isEmpty, Date() < patience {
+                try? await Task.sleep(for: .seconds(1))
+            }
             guard !Task.isCancelled else { return }
-            flush = nil
             let batch = pending
             pending = []
+            delivering = true
             await deliver(batch)
+            delivering = false
+            withdrawn = []
+            flush = nil
+            if !pending.isEmpty { scheduleFlush() }
         }
     }
 
+    private var delivering = false
+
     private func deliver(_ batch: [NotificationPost]) async {
+        let phone = AppModel.shared.activeDeviceName
         guard let serial, !batch.isEmpty, await isAllowed() else { return }
-        for item in digest(batch) {
+        for item in digest(batch.filter { app(for: $0.packageName, $0.userId) != nil }) {
             let content = UNMutableNotificationContent()
             content.sound = .default
             let identifier: String
@@ -105,6 +133,8 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
                 let said = await Task.detached {
                     EmulatorManager.shared.notificationContent(serial: serial, key: post.key)
                 }.value
+                // Read on the phone while this was being fetched.
+                guard !withdrawn.contains(post.key), serial == self.serial else { continue }
                 if let said {
                     content.title = said.title
                     content.subtitle = label(for: app)
@@ -118,11 +148,16 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
                 (packageName, userId) = (package, user)
                 identifier = "summary|\(user)|\(package)"
                 guard let app = app(for: packageName, userId) else { continue }
+                let keys = Set(batch.filter { $0.packageName == package && $0.userId == user }.map(\.key))
+                    .subtracting(withdrawn)
+                guard !keys.isEmpty else { continue }
+                summaries[identifier] = keys
+                shown.formUnion(keys)
                 content.title = label(for: app)
                 content.body = "\(count) new notifications"
             }
             content.threadIdentifier = "\(userId)|\(packageName)"
-            content.userInfo = ["package": packageName, "user": userId]
+            content.userInfo = ["package": packageName, "user": userId, "phone": phone]
             do {
                 try await UNUserNotificationCenter.current().add(
                     UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
@@ -161,10 +196,23 @@ final class NotificationRelay: NSObject, UNUserNotificationCenterDelegate {
                                             didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let packageName = info["package"] as? String, let userId = info["user"] as? Int else { return }
-        await MainActor.run {
-            let app = self.app(for: packageName, userId)
-            AppModel.shared.showWindow()
-            if let app { AppModel.shared.launchApp(app) }
+        let phone = info["phone"] as? String
+        await MainActor.run { self.open(packageName: packageName, userId: userId, phone: phone) }
+    }
+
+    /// A notification was clicked.
+    func open(packageName: String, userId: Int, phone: String?) {
+        let model = AppModel.shared
+        // The click says what to open; whatever was open before does not.
+        model.showWindow(restoring: false)
+        if model.activeSerial != nil {
+            // Another phone's copy of the app is not the one that spoke.
+            guard phone == nil || phone == model.activeDeviceName,
+                  let app = app(for: packageName, userId) else { return }
+            model.launchApp(app)
+        } else if let phone, phone == model.targetPhone, model.boot == nil,
+                  let app = model.cachedApps.first(where: { $0.packageName == packageName && $0.userId == userId }) {
+            model.bootAndLaunch(app)
         }
     }
 }

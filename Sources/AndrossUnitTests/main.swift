@@ -117,6 +117,14 @@ let posted = AndrossParse.notificationEvent(from: enqueueLine)
 expectEqual(posted?.event, .posted(NotificationPost(key: "10|com.android.shell|2020|a,b tag|2000", packageName: "com.android.shell", userId: 10, flags: 8)),
             "a posted notification keeps its user, its comma-ridden tag, and its own flags")
 expectEqual(posted?.time, 1798177822.567, "event time parsed")
+// Android 15 names the flags instead of printing a number.
+if case .posted(let named)? = AndrossParse.notificationEvent(
+    from: enqueueLine.replacingOccurrences(of: "flags=0x8", with: "flags=ONGOING_EVENT|NO_CLEAR|FOREGROUND_SERVICE"))?.event {
+    expect(!named.isWorthTelling, "a music player's standing notification stays quiet on Android 15 too")
+} else { expect(false, "event with named flags parsed") }
+expectEqual(AndrossParse.notificationFlags(from: "ONLY_ALERT_ONCE|AUTO_CANCEL|0x10000"), 0x10008, "named flags and a leftover number add up")
+expectEqual(AndrossParse.notificationFlags(from: "0x62"), 0x62, "a plain number is still a number")
+expectEqual(AndrossParse.notificationFlags(from: "0"), 0, "no flags")
 if case .posted(let post)? = AndrossParse.notificationEvent(from: enqueueLine.replacingOccurrences(of: "a,b tag", with: "NULL"))?.event {
     expectEqual(post.key, "10|com.android.shell|2020|null|2000", "a missing tag is spelled the way the key spells it")
 } else { expect(false, "event with no tag parsed") }
@@ -186,13 +194,35 @@ expectEqual(AppSource(systemImage: nil, packages: ["a"]).packageName, nil, "a bl
 // MARK: home watch
 
 func closes(forApp: Bool, _ seen: [String?]) -> [Bool] {
-    var watch = HomeWatch(openedForApp: forApp)
-    return seen.map { watch.shouldClose(foreground: $0, launcher: "home") }
+    var watch = HomeWatch()
+    return seen.map { watch.shouldClose(foreground: $0, launcher: "home", openedForApp: forApp) }
 }
 expectEqual(closes(forApp: false, ["home", "home", "store", "home"]), [false, false, false, false],
             "a phone opened for itself may stay on Android's home screen")
 expectEqual(closes(forApp: true, ["home", nil, "app", nil, "home"]), [false, false, false, false, true],
             "a slow app is waited for; leaving it returns to andross")
+
+var turned = HomeWatch()
+expect(!turned.shouldClose(foreground: "store", launcher: "home", openedForApp: false)
+       && !turned.shouldClose(foreground: "home", launcher: "home", openedForApp: true)
+       && !turned.shouldClose(foreground: "app", launcher: "home", openedForApp: true)
+       && turned.shouldClose(foreground: "home", launcher: "home", openedForApp: true),
+       "a visit to the phone that turns into a visit to an app ends when that app is left")
+
+// MARK: one name per thing
+
+expectEqual(Words.bannedWords(in: "Stopping all active emulators..."), ["emulators"], "a banned word in a sentence is caught")
+expectEqual(Words.bannedWords(in: "Android 14 · with Google Play"), [], "the product's own words pass")
+expectEqual(Words.bannedWords(in: "Tap a broadband app"), [], "a word is not caught inside another")
+expectEqual(Words.bannedWords(in: "Devices"), ["devices"], "a capital letter does not hide a word")
+expect(Words.showsText(#"                Text("Devices")"#) && Words.showsText(#"dependencyRow(name: "Android engine", active: true)"#)
+       && !Words.showsText(#"let args = ["-avd", name]"#), "a short label on screen is read too; a command's argument is not")
+expect(Words.isProse(Words.spoken(#"Removed \(label), freeing \(humanBytes(image.sizeBytes)) of space."#)), "a sentence with values in it is still a sentence")
+expect(!Words.isProse("dumpsys window | grep -m1 mCurrentFocus=Window") && !Words.isProse("/platform-tools/adb"),
+       "commands and paths are not sentences")
+let strayWords = Words.violations(under: Words.sources)
+for line in strayWords { print("  ✗ " + line) }
+expect(strayWords.isEmpty, "no sentence shown to people uses a word from how andross is built (docs/SPEC-apps-first.md)")
 
 // MARK: logo motion
 
@@ -303,7 +333,7 @@ expectEqual(
 
 expectEqual(
     AndrossParse.emulatorFailureReason(from: "INFO | booting\nINFO | all good\n"),
-    "The phone's engine stopped right after starting.",
+    "Android stopped right after starting.",
     "no error/fatal/panic line falls back to the generic reason")
 
 // MARK: LogBuffer (transient coalescing + cap)

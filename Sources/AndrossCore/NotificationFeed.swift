@@ -87,12 +87,24 @@ extension AndrossParse {
         guard head.count >= 6, let userId = Int(head[head.count - 1]) else { return nil }
         let tag = head[4..<(head.count - 1)].joined(separator: ",")
         var flags = 0
-        if let match = line.range(of: #" flags=0x[0-9a-f]+"#, options: .regularExpression,
+        if let match = line.range(of: #" flags=[^ )]+"#, options: .regularExpression,
                                   range: body.upperBound..<line.endIndex) {
-            flags = Int(line[match].dropFirst(" flags=0x".count), radix: 16) ?? 0
+            flags = notificationFlags(from: String(line[match].dropFirst(" flags=".count)))
         }
         let key = "\(userId)|\(head[2])|\(head[3])|\(tag == "NULL" ? "null" : tag)|\(head[0])"
         return (time, .posted(NotificationPost(key: key, packageName: head[2], userId: userId, flags: flags)))
+    }
+
+    /// Android 14 and earlier write `0x62`. Android 15 writes
+    /// `ONGOING_EVENT|NO_CLEAR|FOREGROUND_SERVICE`, with any bit it has no name
+    /// for as a trailing `0x…` (read from its source, `Notification.flagsToString`).
+    public static func notificationFlags(from text: String) -> Int {
+        let named = ["ONGOING_EVENT": 0x2, "ONLY_ALERT_ONCE": 0x8,
+                     "FOREGROUND_SERVICE": 0x40, "GROUP_SUMMARY": 0x200]
+        return text.split(separator: "|").reduce(0) { flags, part in
+            if part.hasPrefix("0x") { return flags | (Int(part.dropFirst(2), radix: 16) ?? 0) }
+            return flags | (named[String(part)] ?? 0)
+        }
     }
 
     /// Title and text out of `cmd notification get <key>`.

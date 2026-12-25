@@ -491,8 +491,8 @@ struct ScreenAppView: View {
         // On its own clock: a still picture sends no frames, and Android's home
         // screen is mostly still.
         let watcher = Task {
-            guard let launcher, model.screenIsForApp else { return }
-            var homeWatch = HomeWatch(openedForApp: true)
+            guard let launcher else { return }
+            var homeWatch = HomeWatch()
             while true {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { return }
@@ -500,7 +500,7 @@ struct ScreenAppView: View {
                     EmulatorManager.shared.foregroundPackage(serial: serial)
                 }.value
                 guard !Task.isCancelled else { return }
-                if homeWatch.shouldClose(foreground: foreground, launcher: launcher) {
+                if homeWatch.shouldClose(foreground: foreground, launcher: launcher, openedForApp: model.screenIsForApp) {
                     withAnimation(.easeOut(duration: 0.15)) { model.activeApp = nil }
                     return
                 }

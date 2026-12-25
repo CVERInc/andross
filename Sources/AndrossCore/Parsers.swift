@@ -222,7 +222,7 @@ public enum AndrossParse {
                 return cleanEmulatorLine(hit)
             }
         }
-        return "The phone's engine stopped right after starting."
+        return "Android stopped right after starting."
     }
 
     /// Strip the `LEVEL | ` decoration and severity label off one emulator log
