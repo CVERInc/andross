@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import AndrossCore
 import UniformTypeIdentifiers
+import ServiceManagement
 import Signet
 
 // The android-green / slate palette and Color(hex:) now come from Signet
@@ -49,11 +50,32 @@ final class AndrossAppDelegate: NSObject, NSApplicationDelegate {
     // quitting. stopAll() shells out to adb, so it's kept off the main
     // thread and the app waits for it via .terminateLater.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let model = AppModel.shared
+        let androidOn = model.activeSerial != nil || model.boot != nil
+        // Said once: after that, quitting is known to mean this.
+        if androidOn, !UserDefaults.standard.bool(forKey: "saidQuitTurnsAndroidOff") {
+            UserDefaults.standard.set(true, forKey: "saidQuitTurnsAndroidOff")
+            let alert = NSAlert()
+            alert.messageText = "Quitting turns Android off"
+            alert.informativeText = "Notifications from your apps stop until andross is opened again. To keep them coming, close the window instead: Android stays on behind it."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Close Window")
+            if alert.runModal() != .alertFirstButtonReturn {
+                model.hideWindow()
+                return .terminateCancel
+            }
+        }
+        // Android shuts down properly, which takes a few seconds.
+        if androidOn { model.showTurningOff() }
         DispatchQueue.global(qos: .userInitiated).async {
             _ = EmulatorManager.shared.stopAll()
-            DispatchQueue.main.async {
-                NSApp.reply(toApplicationShouldTerminate: true)
+            // Through the run loop, not the main queue: while andross waits
+            // to quit the queue is not served if the quit itself was asked
+            // for from a job on it, and the answer would never arrive.
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                MainActor.assumeIsolated { NSApp.reply(toApplicationShouldTerminate: true) }
             }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
         return .terminateLater
     }
@@ -269,6 +291,15 @@ final class AppModel: ObservableObject {
     /// Boot phones without a separate emulator window; the phone lives in
     /// the embedded Screen view instead. On by default — the phone belongs
     /// inside andross; the separate window is the opt-out.
+    /// Opening andross is asking for the apps to be reachable.
+    @Published var startsAndroidOnOpen = (UserDefaults.standard.object(forKey: "startsAndroidOnOpen") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(startsAndroidOnOpen, forKey: "startsAndroidOnOpen") }
+    }
+    /// Whether macOS opens andross at login, as macOS has it.
+    @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
+    /// macOS has andross as a login item its person switched off.
+    @Published var loginNeedsApproval = SMAppService.mainApp.status == .requiresApproval
+
     @Published var headlessBoot = (UserDefaults.standard.object(forKey: "headlessBoot") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(headlessBoot, forKey: "headlessBoot") }
     }
@@ -402,7 +433,10 @@ final class AppModel: ObservableObject {
     init() {
         loadPersistedLogs()
         loadSavedIcons()
-        refreshAVDs()
+        Task {
+            await loadPhones()
+            startAndroidOnOpen()
+        }
         refreshStorageStats()
 
         // Keep the home screen in sync with reality: a phone booted from
@@ -961,6 +995,43 @@ final class AppModel: ObservableObject {
     }
 
     /// Boot a phone, then slide into its screen.
+    /// Start Android because andross was opened, and only when there is
+    /// nothing to ask first: a phone, its Android on this Mac, room to start.
+    /// Otherwise home says Android is off, as it did before.
+    private func startAndroidOnOpen() {
+        guard startsAndroidOnOpen, boot == nil, activeSerial == nil, let name = targetPhone else { return }
+        Task.detached(priority: .userInitiated) {
+            let manager = EmulatorManager.shared
+            guard manager.runningAVDs().isEmpty,
+                  let kind = manager.systemImageSysdir(ofAVD: name).flatMap(AndrossParse.androidKind(fromSysdir:)),
+                  !manager.needsDownload(tag: kind.tag, apiLevel: kind.apiLevel),
+                  manager.availableDiskBytes() >= manager.freeBytesNeeded(toStart: name) else { return }
+            await MainActor.run {
+                guard self.boot == nil, self.activeSerial == nil, !self.isCreating else { return }
+                self.bootPhone(name, caption: "Starting Android…") { _, _ in }
+            }
+        }
+    }
+
+    /// Settings: have macOS open andross at login, or stop.
+    func setOpensAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            log("Opening at login couldn't be turned \(on ? "on" : "off"): \(error.localizedDescription)")
+        }
+        opensAtLogin = SMAppService.mainApp.status == .enabled
+        loginNeedsApproval = SMAppService.mainApp.status == .requiresApproval
+    }
+
+    /// The waiting screen while Android shuts down before andross quits.
+    func showTurningOff() {
+        progressMessage = "Turning Android off…"
+        progressDetail = "Apps get a moment to save what they were doing."
+        progressFraction = nil
+        isCreating = true
+    }
+
     func launchPhone(_ name: String) {
         bootPhone(name, caption: "Starting \(displayName(for: name))…") { _, _ in
             if self.headlessBoot { self.openScreen() }
@@ -3273,6 +3344,14 @@ struct SettingsAppView: View {
                 prefToggle("Show Android notifications on this Mac",
                            "For the apps on your home screen, while the phone is on.",
                            $model.macNotifications)
+                prefToggle("Start Android when andross opens",
+                           "So notifications arrive without opening an app first.",
+                           $model.startsAndroidOnOpen)
+                prefToggle("Open andross at login",
+                           model.loginNeedsApproval
+                               ? "Switched off in System Settings → General → Login Items. Allow andross there."
+                               : "With the one above, Android is on whenever this Mac is.",
+                           Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
             }
 
             SettingsCard(title: "Storage") {

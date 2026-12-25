@@ -358,7 +358,11 @@ public final class EmulatorManager: Sendable {
     public func startAVDObserved(name: String, headless: Bool = false) -> LaunchObservation? {
         guard emulatorInstalled else { return nil }
 
-        var args = ["-avd", name, "-gpu", "host", "-memory", "2048", "-dns-server", "8.8.8.8"]
+        // No copy of the phone's memory on the way down and none read on the
+        // way up: a phone shuts down properly and starts afresh. Seen
+        // 2026-12-25: 12 to 13 s to start this way, 3 s from a saved copy.
+        var args = ["-avd", name, "-gpu", "host", "-memory", "2048", "-dns-server", "8.8.8.8", "-no-snapshot"]
+        removeSavedStart(ofPhone: name)
         if headless {
             // No window and no boot animation, but keep audio: the embedded
             // screen streams the phone's sound over scrcpy, and `-no-audio`
@@ -452,22 +456,57 @@ public final class EmulatorManager: Sendable {
         return .timedOut
     }
 
-    /// Gracefully terminate all running emulator instances.
+    /// Turn every phone off.
     ///
-    /// Asks every adb-visible emulator to quit (`emu kill`), then also
-    /// terminates any emulator process we spawned that is still booting and so
-    /// hasn't registered with adb yet — without this an in-flight boot would
-    /// survive a "stop" as an orphan. The two sets overlap for booted devices;
-    /// a doubled terminate on an already-quitting process is harmless.
-    /// - Returns: Number of adb-visible emulators that were asked to shut down.
+    /// A phone that is up is asked to shut itself down, as holding its power
+    /// button would, and given `patience` seconds to do it. Ending the
+    /// emulator instead (`emu kill`) is pulling the plug: seen 2026-12-25, a
+    /// file written a second before came back empty, where one written
+    /// before a shutdown came back whole. The shutdown took 5 s, the plug 3.
+    ///
+    /// Whatever is left after that is ended: a phone that would not shut
+    /// down, and one still starting, which adb cannot see yet and which
+    /// would otherwise outlive the stop.
+    /// - Returns: Number of adb-visible emulators that were turned off.
     @discardableResult
-    public func stopAll() -> Int {
+    public func stopAll(patience: TimeInterval = 20) -> Int {
         let serials = connectedEmulators()
-        for serial in serials {
+        let asked = serials.filter { adb($0, ["shell", "reboot", "-p"]).ok }
+        if !asked.isEmpty {
+            let deadline = Date().addingTimeInterval(patience)
+            while Date() < deadline {
+                // Gone from adb is not yet off: the process goes on writing
+                // the phone's storage out for a moment after.
+                if liveSpawnedCount == 0, connectedEmulators().isEmpty { break }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+        }
+        for serial in connectedEmulators() {
             adb(serial, ["emu", "kill"])
         }
         terminateSpawnedProcesses()
         return serials.count
+    }
+
+    /// Remove what an earlier andross let the emulator save when a phone
+    /// was turned off: a copy of its memory, 1.6 to 2.5 GB, to start from
+    /// next time. Phones now shut down and start afresh, so nothing reads it.
+    /// - Returns: the bytes given back.
+    @discardableResult
+    public func removeSavedStart(ofPhone name: String) -> Int64 {
+        let fm = FileManager.default
+        let folder = phonesFolder.appendingPathComponent("\(name).avd/snapshots")
+        let saved = folder.appendingPathComponent("default_boot")
+        guard fm.fileExists(atPath: saved.path) else { return 0 }
+        let size = (fm.enumerator(at: saved, includingPropertiesForKeys: [.fileSizeKey])?
+            .compactMap { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } }
+            .reduce(0, +)).map(Int64.init) ?? 0
+        guard (try? fm.removeItem(at: saved)) != nil else { return 0 }
+        // The folder holds an index of what was in it; with nothing else
+        // saved there it goes too.
+        let rest = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0 != ".DS_Store" }
+        if rest.allSatisfy({ $0.hasSuffix(".pb") }) { try? fm.removeItem(at: folder) }
+        return size
     }
 
     /// Move a virtual device to the Trash — recoverable, unlike `avdmanager

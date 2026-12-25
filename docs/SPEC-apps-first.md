@@ -72,13 +72,13 @@ with no phones and no engine; sizes read from Google's package list.
 | 5 | to their app | Google's license terms were accepted on the person's behalf, by piping fifty `y`. Now asked before any download, and the dialog shows the terms themselves, as Google's list gives them for exactly what is about to be downloaded: the Android with Google Play comes under different terms from the rest, which a link to one web page did not show. | done |
 | 6 | to their app | 24 strings shown to people used banned words (AVD, SDK, Homebrew, JRE, emulator, virtual device, purge). Reworded; the check that now guards them found the 24th. | done |
 | 7 | messages | Works, measured: about 1 s, with the app not running and the phone 29 s after start. | done |
-| 8 | messages | Quitting (⌘Q) turns Android off and notifications stop, without a word. Opening andross does not turn Android on. After a restart of the Mac nothing starts. | open |
+| 8 | messages | Quitting (⌘Q) turned Android off and notifications stopped, without a word. Opening andross did not turn Android on. After a restart of the Mac nothing started. Now opening andross starts Android (13 s from the open to Android up, with no press), unless something would have to be asked first; the first quit with Android on says what quitting does and offers to close the window instead; and Settings has "Open andross at login", off until asked for. Each has its switch. | done |
 | 9 | messages | The batch after the Mac wakes, and a click on a notification opening the app, are built but have not been watched working. | unverified |
 | 10 | a second copy | Possible, but found under Phones, and the copy was told apart by 9 pt text under its icon. Home now has a shelf per profile, with a + that offers what the other profiles have; Profiles has its own tile. | done |
 | 11 | a second copy | Profiles showed Android's own word "Owner". The first is "Personal" until named, and any can be renamed. Android lets only a system app rename a profile, so the names live with andross. | done |
 | 12 | nothing lost | "Delete all phones and their data" erased the whole of `~/.android` in place, adb keys included, and not through the Trash. Now it moves the phones to the Trash, names them first, and leaves the folder alone. | done |
 | 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app said "downloads about 2 GB, uses about 6 GB" and refused below 8 GB free. That was still wrong: see 19. | done |
-| 14 | measured | Turning a phone off saves a snapshot that the next start does not need: 2.5 GB on a phone andross made on 2026-12-25 (1.4 GB when first measured). | open |
+| 14 | measured | Turning a phone off saved a copy of its memory to start from next time: 1.6 to 2.5 GB a phone. A phone started from it in 3 s where a fresh start takes 12 to 13. Phones now start fresh and save nothing, and a copy an earlier version left is removed at the next start. Ten seconds a start for two gigabytes a phone, and for 25. | done |
 | 15 | nothing taken away | All there. The "Size" preset list and the phone's own window are legacy from the emulator-frontend days and now sit under the green light and Advanced. | done |
 | 17 | messages | Which app is in front was read from the first focus line of `dumpsys window`. Once any app on the phone has stopped responding, that output opens with a copy of the screen as it was then, and andross read that moment for good: an app that would not open, or a screen that closed itself. Now only the phone's own screen is asked, as it is. | done |
 | 18 | a second copy | A profile made from outside Android's own screens counts as not set up, so Android ignored the Home key in it, and it had a lock screen that came up at every switch in front of the app asked for. andross now marks its profiles set up and without a lock screen, as the first one is. | done |
@@ -88,7 +88,8 @@ with no phones and no engine; sizes read from Google's package list.
 | 22 | nothing lost | "Remove Android" emptied the three folders wherever Android was, including the folder an earlier version shared with other Android tools. It now acts only on andross's own folder; elsewhere the choice is not offered and the screen says why. The uninstaller also says what could not be removed, where it said "complete" regardless. | done |
 | 23 | to their app | An Android newer than the emulator on the Mac needs a newer emulator; Google's list says which. The list is now read for it and the emulator comes with the download. Bringing the emulator up to date when nothing requires it is not done. | done |
 | 24 | to their app | A phone's name was fixed when it was made; the person who made andross could not find where to change theirs. The phones list has a pencil. It changes one line of the phone's settings and nothing else, and works while the phone is on. The dock's first tile is a phone again: it had become a screen with a play mark when the phones list left the dock. | done |
-| 16 | — | Every start forces the phone's DNS to 8.8.8.8, whatever network the Mac is on. It dates from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. Remove only after a start without it is watched resolving names. | open |
+| 25 | nothing lost | Turning a phone off pulled its plug: the emulator was ended, not Android shut down. A file written a second before came back empty. A phone that kept no copy of its memory lost whatever its apps had not yet forced to disk, every time it was turned off or andross quit. Now Android is asked to shut down and given twenty seconds; only what is left after that is ended. 5 s where the plug took 3; files written a second before turning off and before quitting came back whole. While andross waits to quit it shows that Android is turning off. | done |
+| 16 | — | Every start forces the phone's DNS to 8.8.8.8, whatever network the Mac is on. It dates from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. Remove only after a start without it is watched resolving names. Watched 2026-12-25 on one Mac whose own resolver is a private one: without the setting names resolved 4 s after Android was up, with it 2 s. (A first look said they did not: it asked before the network was up, in both cases.) Removal is a change of its own, so that anything it breaks is not mistaken for something else. | open |
 
 ## What each piece must do to be done
 
@@ -161,7 +162,16 @@ removes only what andross put there, and phones go to the Trash.
    Mac with no Android through to the store in one go (each half was run:
    download to a phone in step 3, phone to the store here), and a download
    that fails halfway and is tried again from the dialog.
-5. Staying reachable: 8, 9, 14, 16.
+5. Staying reachable: 8, 9, 14, 16. Done but for 9 and 16.
+   Run, in a copy limited to one test phone: Android up 13 s after opening
+   with nothing pressed, and not started with the switch off; a file written
+   just before turning off, and one just before quitting, read back whole
+   after the next start; a planted leftover copy of memory gone at the next
+   start; the first quit answered "Close Window" (window away, Android on),
+   the second quit done in 5 s with nothing left running; the login switch
+   on and off, as macOS reported it. Not run: a login (the switch was set
+   and cleared, nobody logged out), a quit asked for by the Mac shutting
+   down, a phone that refuses to shut down and has to be ended.
 
 ## Where the limit is
 
