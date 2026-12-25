@@ -155,8 +155,8 @@ final class AppModel: ObservableObject {
     @Published var ownerPackages: [String] = []
     @Published var activeApps: [HomeApp] = []
     @Published var runningAVDNames: Set<String> = []
-    /// App waiting for the phone to finish booting (tile tapped while off).
-    @Published var pendingLaunch: HomeApp? = nil
+    /// The phone currently starting, if any; the home screen shows its progress.
+    @Published var boot: BootRun? = nil
     /// Last-known apps, so the home grid survives the phone being off.
     @Published var cachedApps: [HomeApp] = AppModel.loadCachedApps() {
         didSet {
@@ -505,6 +505,11 @@ final class AppModel: ObservableObject {
             }
 
             await MainActor.run {
+                // adb sees a phone well before Android is ready, and one that is
+                // half up answers every question with "nothing": no users, no
+                // apps. Taking that at face value emptied the home grid.
+                guard self.boot == nil || self.boot?.end == .up else { return }
+
                 // Only re-run the (du-heavy) storage scan when the device
                 // state actually changed — this runs on a 6s poll.
                 let changed = self.activeSerial != serial
@@ -518,7 +523,7 @@ final class AppModel: ObservableObject {
                 self.activeApps = apps
                 self.activeDeviceName = running.first?.avdName ?? ""
                 self.runningAVDNames = Set(running.map { $0.avdName })
-                if serial != nil {
+                if serial != nil, !users.isEmpty {
                     self.cachedApps = apps
                 }
                 if changed {
@@ -600,91 +605,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Tile tapped while the phone is off: boot it, then launch the app —
-    /// the user never has to think about "booting a phone".
-    func bootAndLaunch(_ app: HomeApp) {
-        guard pendingLaunch == nil else { return }
-        guard let name = selectedAVD ?? avds.first else {
-            activeApp = .devices
-            return
-        }
-        let headless = headlessBoot
-        pendingLaunch = app
-        log("Starting the phone for \(AppCatalog.displayName(for: app.packageName))…")
-        guard EmulatorManager.shared.startAVD(name: name, headless: headless) else {
-            pendingLaunch = nil
-            log("Couldn't start the phone — the engine isn't installed yet.")
-            return
-        }
-        Task.detached(priority: .userInitiated) {
-            let serial = EmulatorManager.shared.waitForBootedEmulator(timeoutSeconds: 240)
-            var launched = false
-            if let serial {
-                launched = EmulatorManager.shared.launchUntilForeground(
-                    serial: serial, packageName: app.packageName, userId: app.userId)
-            }
-            await MainActor.run {
-                self.pendingLaunch = nil
-                if let serial {
-                    self.activeSerial = serial
-                    self.refreshIdentities()
-                    if launched && headless {
-                        withAnimation(.easeIn(duration: 0.15)) { self.activeApp = .screen }
-                    } else if !launched {
-                        self.log("\(AppCatalog.displayName(for: app.packageName)) didn't open — tap it again.")
-                    }
-                } else {
-                    self.log("The phone didn't finish starting in time.")
-                }
-            }
-        }
-    }
-
-    /// An .apk arrived from Finder. Install it — booting the phone first
-    /// if needed.
-    func handleIncomingAPK(_ url: URL) {
-        if activeSerial != nil {
-            installAPK(at: url)
-            return
-        }
-        guard let name = selectedAVD ?? avds.first else {
-            log("Create a phone first, then open the .apk again.")
-            activeApp = .devices
-            return
-        }
-        log("Starting the phone to install \(url.lastPathComponent)…")
-        guard EmulatorManager.shared.startAVD(name: name, headless: headlessBoot) else {
-            log("Couldn't start the phone — the engine isn't installed yet.")
-            return
-        }
-        Task.detached(priority: .userInitiated) {
-            let serial = EmulatorManager.shared.waitForBootedEmulator(timeoutSeconds: 240)
-            await MainActor.run {
-                if let serial {
-                    self.activeSerial = serial
-                    self.installAPK(at: url)
-                    self.refreshIdentities()
-                } else {
-                    self.log("The phone didn't finish starting in time.")
-                }
-            }
-        }
-    }
-
-    /// Open the embedded screen for the running phone. Per the "show me my
-    /// phone" choice, this mirrors whatever is on the phone — including
-    /// Android's own home screen — rather than refusing when no app is in the
-    /// foreground. (The thin-shell-as-launcher idea returns once there are apps
-    /// to launch into; an empty phone has nothing to shell over.)
-    func openScreen() {
-        guard activeSerial != nil else { return }
-        withAnimation(.easeIn(duration: 0.15)) { activeApp = .screen }
-    }
-
-    /// Boot a phone and see it through: disk preflight, then start, then either
-    /// slide into its screen once it's up or surface why it never made it —
-    /// so a launch never dead-ends silently on a "Running" badge that isn't.
-    func launchPhone(_ name: String) {
+    /// The one way a phone gets started: disk preflight, spawn, then see it
+    /// through, with the boot stage on screen from the press to the end.
+    ///
+    /// `work` runs as soon as Android is up, off the main actor and behind the
+    /// closing animation, so the animation is never what you are waiting for.
+    /// `finish` runs once both are done and gets `work`'s answer.
+    private func bootPhone(_ name: String, caption: String,
+                           work: @escaping @Sendable (String) -> Bool = { _ in true },
+                           finish: @escaping @MainActor (String, Bool) -> Void) {
+        guard boot == nil else { return }
         selectedAVD = name
         let shown = displayName(for: name)
 
@@ -702,28 +632,113 @@ final class AppModel: ObservableObject {
                                  reason: "The Android engine isn't installed yet — create a phone to download it.")
             return
         }
-        log(headlessBoot
-            ? "Boot started — the phone will appear here once it's up."
-            : "Boot started — the phone window will appear shortly.")
+        let run = BootRun(avdName: name, caption: caption)
+        withAnimation(.easeIn(duration: 0.15)) {
+            boot = run
+            activeApp = nil
+        }
 
         Task.detached(priority: .userInitiated) {
             let outcome = EmulatorManager.shared.awaitLaunchOutcome(observation)
-            await MainActor.run {
-                self.refreshIdentities()
-                switch outcome {
-                case .booted(let serial):
+            // Stopped by hand in the meantime: nothing left to report.
+            guard await self.endBoot(run.id, up: { if case .booted = outcome { true } else { false } }()) else { return }
+
+            let reason: String
+            switch outcome {
+            case .booted(let serial):
+                await MainActor.run {
                     self.activeSerial = serial
                     self.log("[\(shown)] is up.")
-                    if self.headlessBoot { self.openScreen() }
-                case .failed(let reason):
-                    self.log("Couldn't start [\(shown)] — \(reason)")
-                    self.presentLaunchFailure(name: shown, reason: reason)
-                case .timedOut:
-                    self.log("[\(shown)] didn't finish starting in time.")
-                    self.presentLaunchFailure(name: shown,
-                                              reason: "The phone didn't finish starting in time. Check System → Activity, then try again.")
+                    self.refreshIdentities()
                 }
+                async let shownInFull: Void? = try? Task.sleep(for: .seconds(LogoMotion.finishDuration + 0.3))
+                let ok = work(serial)
+                _ = await shownInFull
+                await MainActor.run {
+                    guard self.boot?.id == run.id else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { self.boot = nil }
+                    finish(serial, ok)
+                }
+                return
+            case .failed(let why):
+                reason = why
+            case .timedOut:
+                reason = "The phone didn't finish starting in time. Check System → Activity, then try again."
             }
+            try? await Task.sleep(for: .seconds(LogoMotion.failDuration))
+            await MainActor.run {
+                guard self.boot?.id == run.id else { return }
+                self.boot = nil
+                self.refreshIdentities()
+                self.log("Couldn't start [\(shown)] — \(reason)")
+                self.presentLaunchFailure(name: shown, reason: reason)
+            }
+        }
+    }
+
+    /// Record how a boot ended; false if it is no longer the one on screen.
+    private func endBoot(_ id: UUID, up: Bool) -> Bool {
+        guard boot?.id == id else { return false }
+        boot?.end = up ? .up : .failed
+        boot?.endedAt = Date()
+        return true
+    }
+
+    /// Tile tapped while the phone is off: boot it, then launch the app —
+    /// the user never has to think about "booting a phone".
+    func bootAndLaunch(_ app: HomeApp) {
+        guard let name = selectedAVD ?? avds.first else {
+            activeApp = .devices
+            return
+        }
+        let appName = AppCatalog.displayName(for: app.packageName)
+        bootPhone(name, caption: "Opening \(appName)…", work: { serial in
+            EmulatorManager.shared.launchUntilForeground(
+                serial: serial, packageName: app.packageName, userId: app.userId)
+        }, finish: { _, launched in
+            if !launched {
+                self.log("\(appName) didn't open — tap it again.")
+            } else if self.headlessBoot {
+                self.openScreen()
+            }
+        })
+    }
+
+    /// An .apk arrived from Finder. Install it — booting the phone first
+    /// if needed.
+    func handleIncomingAPK(_ url: URL) {
+        if boot != nil {
+            log("The phone is still starting — open \(url.lastPathComponent) again once it's up.")
+            return
+        }
+        if activeSerial != nil {
+            installAPK(at: url)
+            return
+        }
+        guard let name = selectedAVD ?? avds.first else {
+            log("Create a phone first, then open the .apk again.")
+            activeApp = .devices
+            return
+        }
+        bootPhone(name, caption: "Starting the phone to install \(url.lastPathComponent)…") { _, _ in
+            self.installAPK(at: url)
+        }
+    }
+
+    /// Open the embedded screen for the running phone. Per the "show me my
+    /// phone" choice, this mirrors whatever is on the phone — including
+    /// Android's own home screen — rather than refusing when no app is in the
+    /// foreground. (The thin-shell-as-launcher idea returns once there are apps
+    /// to launch into; an empty phone has nothing to shell over.)
+    func openScreen() {
+        guard activeSerial != nil else { return }
+        withAnimation(.easeIn(duration: 0.15)) { activeApp = .screen }
+    }
+
+    /// Boot a phone, then slide into its screen.
+    func launchPhone(_ name: String) {
+        bootPhone(name, caption: "Starting \(displayName(for: name))…") { _, _ in
+            if self.headlessBoot { self.openScreen() }
         }
     }
 
@@ -750,12 +765,15 @@ final class AppModel: ObservableObject {
     /// Dock power button: boots the selected phone when everything is off,
     /// shuts everything down when a phone is running.
     func togglePower() {
-        if activeSerial != nil {
-            log("Shutting down all phones…")
+        if activeSerial != nil || boot != nil {
+            let wasStarting = boot != nil
+            log(wasStarting ? "Stopping the phone before it finishes starting…" : "Shutting down all phones…")
+            boot = nil
             Task.detached(priority: .userInitiated) {
                 let count = EmulatorManager.shared.stopAll()
                 await MainActor.run {
-                    self.log(count > 0 ? "Stopped \(count) phone(s)." : "No phone is running.")
+                    self.log(count > 0 ? "Stopped \(count) phone(s)."
+                             : wasStarting ? "Stopped." : "No phone is running.")
                     self.refreshIdentities()
                 }
             }
@@ -769,6 +787,7 @@ final class AppModel: ObservableObject {
 
     /// Toggle headed/headless mode and reboot the phone if running.
     func toggleHeadedHeadless() {
+        guard boot == nil else { return }
         guard let name = resolveTargetDevice(isRunning: activeSerial != nil,
                                              activeDeviceName: activeDeviceName,
                                              selectedAVD: selectedAVD,
@@ -789,22 +808,9 @@ final class AppModel: ObservableObject {
                     retries += 1
                 }
                 
-                let ok = EmulatorManager.shared.startAVD(name: name, headless: targetHeadless)
-                
                 await MainActor.run {
-                    if ok {
-                        self.log(targetHeadless
-                            ? "Boot started — the phone will live in the Screen view."
-                            : "Boot started — your apps will appear once the phone is up.")
-                        if targetHeadless {
-                            self.openScreen()
-                        } else {
-                            self.activeApp = nil
-                        }
-                    } else {
-                        self.log("Failed to reboot the phone.")
-                    }
-                    self.refreshIdentities()
+                    self.activeSerial = nil
+                    self.launchPhone(name)
                 }
             }
         } else {
@@ -1919,7 +1925,9 @@ struct ContentView: View {
                         // Tiles persist while the phone is off — tapping one
                         // boots it and launches the app.
                         VStack(spacing: 0) {
-                            if model.activeSerial != nil {
+                            if model.boot != nil {
+                                EmptyView()
+                            } else if model.activeSerial != nil {
                                 // Status chip: which phone / which identity,
                                 // plus the door into the embedded screen.
                                 let identityName = model.identities.first { $0.userId == model.activeIdentityId }?.name ?? "Owner"
@@ -1944,13 +1952,15 @@ struct ContentView: View {
                                 .accessibilityLabel("Open Screen")
                                 .padding(.top, 8)
                             } else if !model.homeApps.isEmpty {
-                                Text(model.pendingLaunch != nil ? "Starting the phone…" : "Phone is off — tap an app to start it.")
+                                Text("Phone is off — tap an app to start it.")
                                     .font(.caption2)
                                     .foregroundStyle(Color.slateTextDim)
                                     .padding(.top, 12)
                             }
 
-                            if model.homeApps.isEmpty {
+                            if let boot = model.boot {
+                                BootStageView(run: boot)
+                            } else if model.homeApps.isEmpty {
                                 Spacer()
                                 VStack(spacing: 10) {
                                     Image(systemName: "square.and.arrow.down")
@@ -1970,8 +1980,7 @@ struct ContentView: View {
                                     LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 18), count: model.isLandscape ? 6 : 3), spacing: 20) {
                                         ForEach(model.homeApps) { app in
                                             androidAppIcon(app,
-                                                           dimmed: model.activeSerial == nil,
-                                                           busy: model.pendingLaunch == app) {
+                                                           dimmed: model.activeSerial == nil) {
                                                 if model.activeSerial != nil {
                                                     model.launchApp(app)
                                                 } else {
@@ -2274,7 +2283,7 @@ struct ContentView: View {
     /// (we can't cheaply extract real icons from APKs) + display name.
     /// `dimmed` marks tiles shown while the phone is off; `busy` shows the
     /// boot-in-progress spinner.
-    private func androidAppIcon(_ app: HomeApp, dimmed: Bool = false, busy: Bool = false,
+    private func androidAppIcon(_ app: HomeApp, dimmed: Bool = false,
                                 action: @escaping () -> Void) -> some View {
         let name = AppCatalog.displayName(for: app.packageName)
         let color = Self.avatarPalette[abs(app.packageName.hashValue) % Self.avatarPalette.count]
@@ -2290,19 +2299,14 @@ struct ContentView: View {
                                            startPoint: .topLeading, endPoint: .bottomTrailing)
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .opacity(dimmed && !busy ? 0.55 : 1)
-
-                    if busy {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
+                        .opacity(dimmed ? 0.55 : 1)
                 }
 
                 Text(name)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(Color.white.opacity(dimmed && !busy ? 0.6 : 0.9))
+                    .foregroundStyle(Color.white.opacity(dimmed ? 0.6 : 0.9))
                     .frame(maxWidth: 82)
 
                 // Two copies of one app look identical; the name is what tells
@@ -2312,7 +2316,7 @@ struct ContentView: View {
                         .font(.system(size: 9, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .foregroundStyle(Color.androidGreen.opacity(dimmed && !busy ? 0.6 : 1))
+                        .foregroundStyle(Color.androidGreen.opacity(dimmed ? 0.6 : 1))
                         .frame(maxWidth: 82)
                         .padding(.top, -4)
                 }
@@ -2408,6 +2412,14 @@ struct DevicesAppView: View {
                             }
                             .buttonStyle(.plain)
                             .help("Show this phone's screen")
+                        } else if model.boot?.avdName == name {
+                            Button("Starting…") {
+                                withAnimation(.easeOut(duration: 0.15)) { model.activeApp = nil }
+                            }
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.slateTextDim)
+                            .help("Show how it's going")
                         } else {
                             // Launch button
                             Button {
@@ -2418,6 +2430,7 @@ struct DevicesAppView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(model.boot != nil)
                         }
 
                         // Delete button
@@ -2429,7 +2442,7 @@ struct DevicesAppView: View {
                                 .foregroundStyle(Color.slateRed)
                         }
                         .buttonStyle(.plain)
-                        .disabled(isRunning)
+                        .disabled(isRunning || model.boot != nil)
                     }
                     .padding(10)
                     .liquidGlassBackground(cornerRadius: 8, customBorderColor: isRunning ? Color.androidGreen.opacity(0.4) : Color.white.opacity(0.1))

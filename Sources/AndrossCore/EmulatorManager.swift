@@ -119,9 +119,10 @@ public final class EmulatorManager: Sendable {
 
     /// Block until the device has fully booted (sys.boot_completed == 1).
     @discardableResult
-    public func waitForBoot(serial: String, timeoutSeconds: Int = 180) -> Bool {
+    public func waitForBoot(serial: String, timeoutSeconds: Int = 180,
+                            isAlive: () -> Bool = { true }) -> Bool {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
-        while Date() < deadline {
+        while Date() < deadline, isAlive() {
             let result = adb(serial, ["shell", "getprop", "sys.boot_completed"])
             if result.ok && AndrossParse.bootCompleted(from: result.stdout) {
                 return true
@@ -451,8 +452,12 @@ public final class EmulatorManager: Sendable {
         while Date() < deadline {
             if let serial = connectedEmulators().first {
                 let remaining = max(Int(deadline.timeIntervalSinceNow), 10)
-                return waitForBoot(serial: serial, timeoutSeconds: remaining)
-                    ? .booted(serial)
+                if waitForBoot(serial: serial, timeoutSeconds: remaining,
+                               isAlive: { !observation.hasExited }) {
+                    return .booted(serial)
+                }
+                return observation.hasExited
+                    ? .failed(AndrossParse.emulatorFailureReason(from: observation.stderrText))
                     : .timedOut
             }
             // Died before any device registered — a real launch failure, not a
