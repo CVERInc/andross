@@ -139,7 +139,15 @@ expectEqual(kind?.tag, "google_apis_playstore", "a phone's Android is named by i
 expectEqual(kind?.apiLevel, 34, "and its level")
 expectEqual(AndrossParse.androidKind(fromSysdir: "system-images/android-34/default/x86_64")?.tag, nil,
             "an Android for another kind of computer is not one andross can fetch")
-expectEqual(EmulatorManager.firstStartFreeBytes, 12_884_901_888, "a first start needs 1.2 times what the phone may hold: 12 GiB for 10")
+expectEqual(EmulatorManager.firstStartFreeBytes(storageGiB: 10), 12_884_901_888, "a first start needs 1.2 times what the phone may hold: 12 GiB for 10")
+expectEqual(EmulatorManager.firstStartFreeBytes(storageGiB: EmulatorManager.defaultStorageGiB), 10_307_921_510, "and 9.6 GiB for the 8 a phone gets unless more is asked for")
+expect(EmulatorManager.storageChoicesGiB.contains(EmulatorManager.defaultStorageGiB), "what a phone gets by default is one of the choices")
+expectEqual(AndrossParse.storageBytes(fromSettings: "hw.ramSize=2G\ndisk.dataPartition.size=10G\n"), 10 << 30, "what a phone may hold is read from its settings")
+expectEqual(AndrossParse.storageBytes(fromSettings: "disk.dataPartition.size = 800M"), 800 << 20, "in megabytes too")
+expectEqual(AndrossParse.storageBytes(fromSettings: "disk.dataPartition.size=6442450944"), 6_442_450_944, "or as a plain number")
+expectEqual(AndrossParse.storageBytes(fromSettings: "hw.ramSize=2G"), nil, "and not made up when the settings do not say")
+expect(AndrossParse.phoneSettings(displayName: "", apiLevel: 34, tag: "default", width: 1, height: 1, density: 1, storageGiB: 32).contains("disk.dataPartition.size=32G\n"),
+       "the phone is given the storage that was chosen")
 var plan = AndroidDownloadPlan()
 expectEqual(plan.unpackedBytes, 0, "nothing to download takes no room")
 

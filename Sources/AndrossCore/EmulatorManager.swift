@@ -268,6 +268,7 @@ public final class EmulatorManager: Sendable {
         type: SystemType,
         profile: DeviceProfile,
         apiLevel: Int = EmulatorManager.defaultAPILevel,
+        storageGiB: Int = EmulatorManager.defaultStorageGiB,
         onProgress: @escaping @Sendable (String, Bool) -> Void
     ) async -> Bool {
         // Never onto a phone that is there: its apps and logins would sit
@@ -279,7 +280,8 @@ public final class EmulatorManager: Sendable {
         onProgress("Setting up the phone…", false)
         let folder = phonesFolder.appendingPathComponent("\(name).avd")
         let settings = AndrossParse.phoneSettings(displayName: displayName, apiLevel: apiLevel, tag: type.tag,
-                                                  width: profile.width, height: profile.height, density: profile.density)
+                                                  width: profile.width, height: profile.height, density: profile.density,
+                                                  storageGiB: storageGiB)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try settings.write(to: folder.appendingPathComponent("config.ini"), atomically: true, encoding: .utf8)
@@ -543,20 +545,30 @@ public final class EmulatorManager: Sendable {
     /// surface to catch the narrow margin above it.
     public static let minBootFreeBytes: Int64 = 2 * 1024 * 1024 * 1024
 
-    /// How much a phone may hold, in GiB. The same as Google's tool gives.
-    public static let dataPartitionGiB = 10
+    /// How much a phone may hold, in GiB: chosen when it is made, and fixed
+    /// from then on. Seen 2026-12-25: a phone made with 6 still reported
+    /// 5.8 G after its settings were changed to 16.
+    public static let storageChoicesGiB = [8, 16, 32]
+    public static let defaultStorageGiB = 8
 
     /// Free space a phone needs the first time it starts. The emulator
     /// refuses with less than 1.2 times what the phone may hold, though a
     /// new phone then takes about 1.5 GB of it. Seen 2026-12-25: asked for
     /// 100 GB it said "need 122880.00 MB".
-    public static let firstStartFreeBytes = Int64(dataPartitionGiB) * 1024 * 1024 * 1024 * 12 / 10
+    public static func firstStartFreeBytes(storageBytes: Int64) -> Int64 { storageBytes * 12 / 10 }
+    public static func firstStartFreeBytes(storageGiB: Int) -> Int64 { firstStartFreeBytes(storageBytes: Int64(storageGiB) << 30) }
 
     /// Free space starting this phone takes: a great deal the first time,
     /// little once its storage exists.
     public func freeBytesNeeded(toStart name: String) -> Int64 {
-        let storage = phonesFolder.appendingPathComponent("\(name).avd/userdata-qemu.img")
-        return FileManager.default.fileExists(atPath: storage.path) ? Self.minBootFreeBytes : Self.firstStartFreeBytes
+        let folder = phonesFolder.appendingPathComponent("\(name).avd")
+        guard !FileManager.default.fileExists(atPath: folder.appendingPathComponent("userdata-qemu.img").path)
+        else { return Self.minBootFreeBytes }
+        // What the phone's own settings give it; one that does not say gets
+        // the emulator's own 6 GiB.
+        let storage = (try? String(contentsOf: folder.appendingPathComponent("config.ini"), encoding: .utf8))
+            .flatMap(AndrossParse.storageBytes(fromSettings:)) ?? 6 << 30
+        return max(Self.minBootFreeBytes, Self.firstStartFreeBytes(storageBytes: storage))
     }
 
     /// API levels whose system image (for the given system type) is already on

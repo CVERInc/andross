@@ -238,6 +238,8 @@ final class AppModel: ObservableObject {
     @Published var newType = 1 // 1: Play Store, 2: AOSP+Aurora, 3: Blank AOSP
     @Published var newProfile = 1 // 1: Phone Portrait, 2: Phone Landscape, 3: Tablet Portrait, 4: Tablet Landscape
     @Published var newAPILevel = EmulatorManager.defaultAPILevel
+    /// How much the new phone may hold, in GiB.
+    @Published var newStorageGiB = EmulatorManager.defaultStorageGiB
 
     // Create-time disk awareness: which system images are already downloaded
     // (so we can say "Already downloaded" vs how much a download takes), and how much room is
@@ -793,7 +795,9 @@ final class AppModel: ObservableObject {
         if let kind = EmulatorManager.shared.systemImageSysdir(ofAVD: name).flatMap(AndrossParse.androidKind(fromSysdir:)),
            EmulatorManager.shared.needsDownload(tag: kind.tag, apiLevel: kind.apiLevel) {
             Task {
-                if await self.obtainAndroid(tag: kind.tag, apiLevel: kind.apiLevel, for: "Starting [\(shown)]…") {
+                if await self.obtainAndroid(tag: kind.tag, apiLevel: kind.apiLevel,
+                                            startNeeds: EmulatorManager.shared.freeBytesNeeded(toStart: name),
+                                            for: "Starting [\(shown)]…") {
                     self.bootPhone(name, caption: caption, work: work, finish: finish)
                 }
             }
@@ -1384,7 +1388,9 @@ final class AppModel: ObservableObject {
     /// missing: Google's list says what, how big and under which terms; the
     /// person agrees; the waiting screen counts it in. False when it is not
     /// there at the end, and the person has been told why.
-    private func obtainAndroid(tag: String, apiLevel: Int, for headline: String) async -> Bool {
+    ///
+    /// `startNeeds` is the free space the start that follows will want.
+    private func obtainAndroid(tag: String, apiLevel: Int, startNeeds: Int64, for headline: String) async -> Bool {
         let manager = EmulatorManager.shared
         guard manager.needsDownload(tag: tag, apiLevel: apiLevel) else { return true }
         guard !isCreating else { return false }
@@ -1409,7 +1415,7 @@ final class AppModel: ObservableObject {
             return false
         }
         // Room for what arrives, and for the first start that follows.
-        let needed = plan.unpackedBytes + EmulatorManager.firstStartFreeBytes
+        let needed = plan.unpackedBytes + startNeeds
         let free = manager.availableDiskBytes()
         if free < needed {
             await askOutsideJobs { self.presentDiskShortage(action: "Downloading Android and starting it", needed: needed, free: free) }
@@ -1447,6 +1453,8 @@ final class AppModel: ObservableObject {
         let typeVal = newType
         let profileVal = newProfile
         let apiVal = newAPILevel
+        let storageVal = newStorageGiB
+        let startNeeds = EmulatorManager.firstStartFreeBytes(storageGiB: storageVal)
 
         let type = EmulatorManager.SystemType(rawValue: typeVal) ?? .googlePlay
         let profile = EmulatorManager.DeviceProfile(rawValue: profileVal) ?? .phonePortrait
@@ -1455,19 +1463,21 @@ final class AppModel: ObservableObject {
         // that whatever else is true. Refused here with the numbers; the
         // room a download takes is added once Google has said how big it is.
         let free = EmulatorManager.shared.availableDiskBytes()
-        if free < EmulatorManager.firstStartFreeBytes {
-            presentDiskShortage(action: "Creating this phone and starting it", needed: EmulatorManager.firstStartFreeBytes, free: free)
+        if free < startNeeds {
+            presentDiskShortage(action: "Creating this phone and starting it", needed: startNeeds, free: free)
             return
         }
 
         Task {
-            guard await self.obtainAndroid(tag: type.tag, apiLevel: apiVal, for: "Creating phone [\(displayName)]…") else { return }
+            guard await self.obtainAndroid(tag: type.tag, apiLevel: apiVal, startNeeds: startNeeds,
+                                           for: "Creating phone [\(displayName)]…") else { return }
             self.progressMessage = "Creating phone [\(displayName)]…"
             self.progressDetail = ""
             self.progressFraction = nil
             self.isCreating = true
             let ok = await EmulatorManager.shared.createAVD(
-                name: id, displayName: displayName, type: type, profile: profile, apiLevel: apiVal
+                name: id, displayName: displayName, type: type, profile: profile, apiLevel: apiVal,
+                storageGiB: storageVal
             ) { progress, transient in
                 Task { @MainActor in
                     self.log(progress, transient: transient)
@@ -2541,6 +2551,12 @@ struct ContentView: View {
                                 Text(AppCatalog.androidVersionName(apiLevel: level)).tag(level)
                             }
                         }
+                        Picker("Storage", selection: $model.newStorageGiB) {
+                            ForEach(EmulatorManager.storageChoicesGiB, id: \.self) { size in
+                                Text("\(size) GB").tag(size)
+                            }
+                        }
+                        .help("How much the phone can hold. It can't be changed once the phone is made.")
                     }
                     .padding(.top, 8)
                 } label: {
@@ -2721,7 +2737,8 @@ struct ContentView: View {
     /// Free space this create needs: room for what is downloaded, and for
     /// the phone's first start.
     private var createSpaceNeeded: Int64 {
-        (createNeedsDownload ? (createDownloadBytes ?? 0) * 22 / 10 : 0) + EmulatorManager.firstStartFreeBytes
+        (createNeedsDownload ? (createDownloadBytes ?? 0) * 22 / 10 : 0)
+            + EmulatorManager.firstStartFreeBytes(storageGiB: model.newStorageGiB)
     }
 
     /// One line on what creating this phone costs and whether there's room.
