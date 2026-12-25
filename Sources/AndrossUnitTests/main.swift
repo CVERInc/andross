@@ -161,6 +161,13 @@ expectEqual(digest(Array(burst.prefix(2)) + [burst[0]]), [.single(burst[1]), .si
 expectEqual(digest(Array(burst.prefix(3)) + [NotificationPost(key: "p", packageName: "a", userId: 11)]).count, 4,
             "two copies of one app are never counted together")
 
+expectEqual(resolveTargetDevice(isRunning: false, activeDeviceName: "", lastUsed: "b", selectedAVD: "a", avds: ["a", "b"]), "b",
+            "the phone used last is started, not the first in the list")
+expectEqual(resolveTargetDevice(isRunning: false, activeDeviceName: "", lastUsed: "gone", selectedAVD: "a", avds: ["a", "b"]), "a",
+            "a phone that was deleted is not started")
+expectEqual(resolveTargetDevice(isRunning: true, activeDeviceName: "a", lastUsed: "b", selectedAVD: nil, avds: ["a", "b"]), "a",
+            "the running phone wins")
+
 // MARK: app source
 
 let playImage = "system-images/android-34/google_apis_playstore/arm64-v8a"

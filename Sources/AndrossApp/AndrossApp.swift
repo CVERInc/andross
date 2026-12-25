@@ -151,7 +151,13 @@ final class AppModel: ObservableObject {
     // Identity (Tank) Management State
     @Published var identities: [EmulatorManager.AndroidUser] = []
     @Published var activeIdentityId: Int = 0
-    @Published var activeDeviceName = ""
+    @Published var activeDeviceName = "" {
+        didSet { if !activeDeviceName.isEmpty { lastPhone = activeDeviceName } }
+    }
+    /// The phone that was on most recently, remembered across launches.
+    private var lastPhone = UserDefaults.standard.string(forKey: "lastPhone") {
+        didSet { if lastPhone != oldValue { UserDefaults.standard.set(lastPhone, forKey: "lastPhone") } }
+    }
     @Published var activeSerial: String? = nil {
         didSet { followNotifications() }
     }
@@ -709,7 +715,7 @@ final class AppModel: ObservableObject {
     /// Tile tapped while the phone is off: boot it, then launch the app —
     /// the user never has to think about "booting a phone".
     func bootAndLaunch(_ app: HomeApp) {
-        guard let name = selectedAVD ?? avds.first else {
+        guard let name = targetPhone else {
             activeApp = .devices
             return
         }
@@ -737,7 +743,7 @@ final class AppModel: ObservableObject {
             installAPK(at: url)
             return
         }
-        guard let name = selectedAVD ?? avds.first else {
+        guard let name = targetPhone else {
             log("Create a phone first, then open the .apk again.")
             activeApp = .devices
             return
@@ -766,9 +772,9 @@ final class AppModel: ObservableObject {
     }
 
     /// The phone the dock acts on: the running one, else the one that would start.
-    private var targetPhone: String? {
+    var targetPhone: String? {
         resolveTargetDevice(isRunning: activeSerial != nil, activeDeviceName: activeDeviceName,
-                            selectedAVD: selectedAVD, avds: avds)
+                            lastUsed: lastPhone, selectedAVD: selectedAVD, avds: avds)
     }
 
     /// Dock: the phone itself, started first if it is off.
@@ -840,7 +846,7 @@ final class AppModel: ObservableObject {
                     self.refreshIdentities()
                 }
             }
-        } else if let name = selectedAVD ?? avds.first {
+        } else if let name = targetPhone {
             launchPhone(name)
         } else {
             // Nothing to boot yet — guide to device creation.
@@ -862,10 +868,7 @@ final class AppModel: ObservableObject {
     /// Toggle headed/headless mode and reboot the phone if running.
     func toggleHeadedHeadless() {
         guard boot == nil else { return }
-        guard let name = resolveTargetDevice(isRunning: activeSerial != nil,
-                                             activeDeviceName: activeDeviceName,
-                                             selectedAVD: selectedAVD,
-                                             avds: avds) else { return }
+        guard let name = targetPhone else { return }
         let serial = activeSerial
         
         headlessBoot.toggle()
@@ -2026,7 +2029,7 @@ struct ContentView: View {
                                 .accessibilityLabel("Open Screen")
                                 .padding(.top, 8)
                             } else if !model.homeApps.isEmpty {
-                                Text("Phone is off — tap an app to start it.")
+                                Text("\(model.targetPhone.map(model.displayName) ?? "Phone") is off — tap an app to start it.")
                                     .font(.caption2)
                                     .foregroundStyle(Color.slateTextDim)
                                     .padding(.top, 12)
