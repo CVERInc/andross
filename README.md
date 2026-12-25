@@ -22,9 +22,10 @@ and drives Google's official emulator engine directly through
 
 * **Nothing to install first** — no Android Studio, no Homebrew, no Java.
   andross downloads Android from Google itself (about 2 GB, checked against
-  Google's own checksums) the first time it is needed. A new phone needs about
-  17 GB free to begin with, most of it room the emulator insists on having
-  before a first start and then leaves unused.
+  Google's own checksums) the first time it is needed. A first phone needs about
+  15 GB free to begin with, most of it room the emulator insists on having
+  before a first start and then leaves unused. How much a phone can hold
+  (8, 16 or 32 GB) is chosen when it is made.
 * **Native acceleration** — the emulator runs on `Hypervisor.framework`,
   mapping straight onto the M-series silicon.
 * **Profiles** — two copies of the same app, each with its own login, data and

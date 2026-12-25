@@ -135,6 +135,19 @@ extension AndrossParse {
             .map { $0.split(separator: ".").compactMap { Int($0) } }
     }
 
+    /// How much a phone may hold, from the `disk.dataPartition.size` line of
+    /// its settings: `10G`, `800M`, or a plain number of bytes.
+    public static func storageBytes(fromSettings settings: String) -> Int64? {
+        guard let value = firstGroup(#"(?m)^disk\.dataPartition\.size\s*=\s*(\d+\s*[KMGkmg]?)"#, in: settings)?
+            .replacingOccurrences(of: " ", with: ""), let number = Int64(value.prefix { $0.isNumber }) else { return nil }
+        switch value.last?.lowercased() {
+        case "g": return number << 30
+        case "m": return number << 20
+        case "k": return number << 10
+        default: return number
+        }
+    }
+
     /// `system-images/android-34/google_apis_playstore/arm64-v8a`, the line a
     /// phone's settings name its Android by, as the kind and the level.
     public static func androidKind(fromSysdir sysdir: String) -> (tag: String, apiLevel: Int)? {
@@ -167,7 +180,8 @@ extension AndrossParse {
     /// that differed when left out — without `hw.mainKeys=no` Android hides
     /// its navigation bar.
     public static func phoneSettings(displayName: String, apiLevel: Int, tag: String,
-                                     width: Int, height: Int, density: Int) -> String {
+                                     width: Int, height: Int, density: Int,
+                                     storageGiB: Int = EmulatorManager.defaultStorageGiB) -> String {
         var lines = [
             "avd.ini.encoding=UTF-8",
             "abi.type=arm64-v8a",
@@ -186,7 +200,7 @@ extension AndrossParse {
             "hw.trackBall=no",
             "hw.keyboard=no",
             "hw.keyboard.lid=yes",
-            "disk.dataPartition.size=\(EmulatorManager.dataPartitionGiB)G",
+            "disk.dataPartition.size=\(storageGiB)G",
         ]
         // One line, whatever was typed: a line break would start a setting.
         let name = displayName.components(separatedBy: .newlines).joined(separator: " ")
