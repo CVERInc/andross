@@ -28,12 +28,71 @@ enum Words {
         "Homebrew": "names what is missing",
     ]
 
-    private static func literals(in line: String) -> [String] {
-        let pattern = try! NSRegularExpression(pattern: #""((?:[^"\\]|\\.)*)""#)
-        let range = NSRange(line.startIndex..., in: line)
-        return pattern.matches(in: line, range: range).compactMap {
-            Range($0.range(at: 1), in: line).map { String(line[$0]) }
+    /// Every string literal on a line, including those inside another one's
+    /// `\(…)`: a default such as `\(name ?? "Owner")` is shown to people too.
+    static func literals(in line: String) -> [String] {
+        scan(line).map(\.text)
+    }
+
+    /// `inside` marks a literal found within another's `\(…)`. Such a one is
+    /// part of a sentence wherever the line breaks fall.
+    static func scan(_ line: String) -> [(text: String, inside: Bool)] {
+        var found: [(text: String, inside: Bool)] = []
+        let characters = Array(line)
+        var index = 0
+
+        /// Reads a literal whose opening quote is at `index - 1`.
+        func literal(inside: Bool) {
+            // #"…"# takes everything as written: `\(` in it is not a value.
+            if index >= 2, characters[index - 2] == "#" {
+                var text = ""
+                while index < characters.count {
+                    if characters[index] == "\"", index + 1 < characters.count, characters[index + 1] == "#" {
+                        index += 2
+                        break
+                    }
+                    text.append(characters[index])
+                    index += 1
+                }
+                found.append((text.replacingOccurrences(of: "\\(", with: "\\ ("), inside))
+                return
+            }
+            var text = ""
+            while index < characters.count {
+                let character = characters[index]
+                if character == "\\", index + 1 < characters.count {
+                    if characters[index + 1] == "(" {
+                        text += "\\("
+                        index += 2
+                        var depth = 1
+                        while index < characters.count, depth > 0 {
+                            let inner = characters[index]
+                            index += 1
+                            if inner == "\"" { literal(inside: true); text += "…"; continue }
+                            if inner == "(" { depth += 1 }
+                            if inner == ")" { depth -= 1 }
+                            text.append(inner)
+                        }
+                        continue
+                    }
+                    text.append(character)
+                    text.append(characters[index + 1])
+                    index += 2
+                    continue
+                }
+                index += 1
+                if character == "\"" { break }
+                text.append(character)
+            }
+            found.append((text, inside))
         }
+
+        while index < characters.count {
+            let character = characters[index]
+            index += 1
+            if character == "\"" { literal(inside: false) }
+        }
+        return found
     }
 
     /// What a person would read: interpolations dropped, escapes unescaped.
@@ -85,9 +144,9 @@ enum Words {
                 guard let source = try? String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8) else { continue }
                 for (index, line) in source.components(separatedBy: "\n").enumerated() {
                     if line.trimmingCharacters(in: .whitespaces).hasPrefix("//") { continue }
-                    for literal in literals(in: line) {
+                    for (literal, inside) in scan(line) {
                         let text = spoken(literal)
-                        guard isProse(text) || showsText(line), allowed[literal] == nil else { continue }
+                        guard isProse(text) || showsText(line) || inside, allowed[literal] == nil else { continue }
                         let words = bannedWords(in: text)
                         if !words.isEmpty {
                             found.append("\(file):\(index + 1): [\(words.joined(separator: ", "))] \(text)")

@@ -65,8 +65,8 @@ with no phones and no engine; sizes read from Google's package list.
 
 | # | clause | found | state |
 |---|---|---|---|
-| 1 | to their app | First launch says "No apps yet. Drop an .apk file" to someone who has no phone. The way forward is two screens away, under Phones → Add. | open |
-| 2 | to their app | Creating asks for a name before it will start. | open |
+| 1 | to their app | First launch said "No apps yet. Drop an .apk file" to someone who has no phone; the way forward was two screens away. Home now says what andross is and has one button. | done |
+| 2 | to their app | Creating asked for a name before it would start. The first one is named already. | done |
 | 3 | to their app | Without Homebrew the only help is the text "see brew.sh", and "Create your first phone" still looks ready. | open |
 | 4 | to their app | Progress is a console: raw `sdkmanager` lines under a spinner. | open |
 | 5 | to their app | Google's license terms were accepted on the person's behalf, by piping fifty `y`. Now asked before any download, with the terms one click away. | done |
@@ -74,12 +74,14 @@ with no phones and no engine; sizes read from Google's package list.
 | 7 | messages | Works, measured: about 1 s, with the app not running and the phone 29 s after start. | done |
 | 8 | messages | Quitting (⌘Q) turns Android off and notifications stop, without a word. Opening andross does not turn Android on. After a restart of the Mac nothing starts. | open |
 | 9 | messages | The batch after the Mac wakes, and a click on a notification opening the app, are built but have not been watched working. | unverified |
-| 10 | a second copy | Possible, but found under Phones, and the copy is told apart by 9 pt text under its icon. | open |
-| 11 | a second copy | Profiles show Android's own word "Owner". | open |
+| 10 | a second copy | Possible, but found under Phones, and the copy was told apart by 9 pt text under its icon. Home now has a shelf per profile, with a + that offers what the other profiles have; Profiles has its own tile. | done |
+| 11 | a second copy | Profiles showed Android's own word "Owner". The first is "Personal" until named, and any can be renamed. Android lets only a system app rename a profile, so the names live with andross. | done |
 | 12 | nothing lost | "Delete all phones and their data" erased the whole of `~/.android` in place, adb keys included, and not through the Trash. Now it moves the phones to the Trash, names them first, and leaves the folder alone. | done |
 | 13 | measured | "about 3 GB" was neither number. The download is 2.0 GB (1.55 system + 0.42 engine + 0.02 tools); unpacked it is 4.3 GB, and a phone starts at 1.4 GB. The app now says "downloads about 2 GB, uses about 6 GB" and refuses below 8 GB free instead of 3. | done |
 | 14 | measured | Turning a phone off saves a 1.4 GB snapshot that the next start does not need. | open |
 | 15 | nothing taken away | All there. The "Size" preset list and the phone's own window are legacy from the emulator-frontend days and now sit under the green light and Advanced. | done |
+| 17 | messages | Which app is in front was read from the first focus line of `dumpsys window`. Once any app on the phone has stopped responding, that output opens with a copy of the screen as it was then, and andross read that moment for good: an app that would not open, or a screen that closed itself. Now only the phone's own screen is asked, as it is. | done |
+| 18 | a second copy | A profile made from outside Android's own screens counts as not set up, so Android ignored the Home key in it, and it had a lock screen that came up at every switch in front of the app asked for. andross now marks its profiles set up and without a lock screen, as the first one is. | done |
 | 16 | — | Every start forces the phone's DNS to 8.8.8.8, whatever network the Mac is on. It dates from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. Remove only after a start without it is watched resolving names. | open |
 
 ## What each piece must do to be done
@@ -87,7 +89,8 @@ with no phones and no engine; sizes read from Google's package list.
 **Home.** Shows apps, grouped under the profile that owns them. With one
 profile there is no heading. A heading has a + that offers the apps another
 profile already has. Opening an app in a profile that isn't in front brings
-that profile forward first; nobody "switches". Three states exist besides
+that profile forward first (measured at five to nine seconds, and more the
+first time a profile is ever opened); nobody "switches". Three states exist besides
 apps: *no Android yet* (one card: what andross is, one button), *Android but no
 apps* (one card: open the store), *starting* (the mark rising). Done when the
 ruler's clauses 1 and 3 pass and a 40-character app name, a 30-character
@@ -96,8 +99,10 @@ profile name, 30 apps and 0 apps all lay out without clipping or overlap.
 **Profiles** (dock). Lists profiles with their own names, renames them, adds
 one, erases one. Erasing says how many apps and whose logins go with it.
 Android runs one extra profile beside the first; a third is a separate one that
-andross brings forward when its app is opened. That limit is said once, when the
-third is added, and nowhere else.
+andross brings forward when its app is opened. That limit is explained once,
+when the first such profile is added; after that the page only marks such a
+profile "takes turns". Android holds four profiles on these phones, and says
+so when a fifth is asked for.
 
 **Getting Android.** One button. Terms shown, agreed by the person. No name
 asked. One line of progress in words, a percentage when there is one, details
@@ -118,9 +123,13 @@ removes only what andross put there, and phones go to the Trash.
 ## Order of work
 
 1. Truth and safety: findings 5, 6, 12, 13 and the vocabulary check in CI. Done 2026-12-25.
-2. Home by profile, the Profiles page, phones into Advanced: 10, 11.
+2. Home by profile, the Profiles page, phones into Advanced: 1, 2, 10, 11.
+   Done 2026-12-25. Photographed on a phone made for the test with three
+   profiles, a 30-character name, a CJK name, 31 apps and an empty profile.
+   Not looked at: a 40-character app name. Opening an app in each kind of
+   profile and leaving it again was run in every direction.
 3. Android without Homebrew or Java (a spike first, then the build): 3, 5.
-4. The first-launch card on top of 3: 1, 2, 4.
+4. One step from the card to the store, with progress in words: 4.
 5. Staying reachable: 8, 9, 14, 16.
 
 ## Where the limit is

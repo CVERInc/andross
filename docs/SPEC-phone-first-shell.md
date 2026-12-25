@@ -79,6 +79,9 @@ catch). Fix the mix, not the dock: give each layer one job.
 > Phones, the phone's app store, Settings. Two looked empty. What changed is what
 > earns a tile: only what is reached for daily. Storage and System folded into
 > Settings, mostly under Advanced; shutting down sits on the phone's row in Phones.
+>
+> **And since:** `SPEC-apps-first.md` replaces this spec's opening sentence. The
+> second tile is Profiles; Phones moved under Settings → Advanced.
 
 ## Phase 4 — The journey: empty → running, one path
 

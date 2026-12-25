@@ -32,23 +32,28 @@ public struct HomeWatch: Sendable {
 }
 
 extension EmulatorManager {
-    /// Each display has its own mCurrentFocus line, and one without a window says
-    /// `null` — often the first. Only a line naming a window is an answer.
-    private static let focusQuery = "dumpsys window | grep -m1 mCurrentFocus=Window"
+    /// Only the displays as they are now, and of those only the lines that
+    /// say which display and what it has in focus. See `screenFocusLine`.
+    private static let focusQuery = "dumpsys window displays | grep -E 'Display: mDisplayId=|mCurrentFocus='"
+
+    /// What is in focus on the phone's own screen, as Android words it.
+    private func screenFocus(serial: String) -> String? {
+        let result = adb(serial, ["shell", Self.focusQuery])
+        guard result.ok else { return nil }
+        return AndrossParse.screenFocusLine(from: result.stdout)
+    }
 
     /// Package of the window currently focused on the device.
     public func foregroundPackage(serial: String) -> String? {
-        let result = adb(serial, ["shell", Self.focusQuery])
-        guard result.ok else { return nil }
-        return AndrossParse.focusedPackage(from: result.stdout)
+        screenFocus(serial: serial).flatMap(AndrossParse.focusedPackage(from:))
     }
 
     /// Whether `packageName` is focused — and, when `userId` is given, whether
     /// it is that user's copy.
     public func isForeground(serial: String, packageName: String, userId: Int?) -> Bool {
-        let result = adb(serial, ["shell", Self.focusQuery])
-        guard result.ok, AndrossParse.focusedPackage(from: result.stdout) == packageName else { return false }
-        return userId == nil || AndrossParse.focusedUserId(from: result.stdout) == userId
+        guard let focus = screenFocus(serial: serial),
+              AndrossParse.focusedPackage(from: focus) == packageName else { return false }
+        return userId == nil || AndrossParse.focusedUserId(from: focus) == userId
     }
 
     /// Package of the device's default launcher (the surface the thin shell

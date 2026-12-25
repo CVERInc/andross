@@ -94,16 +94,47 @@ let homeUsers = [EmulatorManager.AndroidUser(userId: 0, name: "Owner", isRunning
                  EmulatorManager.AndroidUser(userId: 11, name: "Work", isRunning: true, isProfile: true),
                  EmulatorManager.AndroidUser(userId: 12, name: "Other", isRunning: false)]
 let homePkgs = [0: ["app.a", "app.b"], 11: ["app.a"], 12: ["app.c"]]
-expectEqual(homeApps(users: homeUsers, currentUserId: 0) { homePkgs[$0] ?? [] },
-            [HomeApp(packageName: "app.a", userId: 0), HomeApp(packageName: "app.b", userId: 0),
-             HomeApp(packageName: "app.a", userId: 11, profileName: "Work")],
-            "home shows the owner's apps and the profile's copies, not a full user's")
-expectEqual(homeApps(users: homeUsers, currentUserId: 12) { homePkgs[$0] ?? [] },
-            [HomeApp(packageName: "app.c", userId: 12)], "a switched-to user sees only their own apps")
-expectEqual(Set(homeApps(users: homeUsers, currentUserId: 0) { homePkgs[$0] ?? [] }.map(\.id)).count, 3,
-            "two copies of one app are two tiles")
+let everyApp = homeApps(users: homeUsers) { homePkgs[$0] ?? [] }
+expectEqual(everyApp,
+            [HomeApp(packageName: "app.a", userId: 0, profileName: homeUsers[0].name),
+             HomeApp(packageName: "app.b", userId: 0, profileName: homeUsers[0].name),
+             HomeApp(packageName: "app.a", userId: 11, profileName: "Work"),
+             HomeApp(packageName: "app.c", userId: 12, profileName: "Other")],
+            "home shows every profile's apps, each under its profile's name")
+expectEqual(Set(everyApp.map(\.id)).count, 4, "two copies of one app are two tiles")
+expectEqual(homeApps(users: [homeUsers[0]]) { homePkgs[$0] ?? [] },
+            [HomeApp(packageName: "app.a", userId: 0), HomeApp(packageName: "app.b", userId: 0)],
+            "with one profile nothing is named")
+expectEqual(homeApps(users: []) { homePkgs[$0] ?? [] }.count, 2, "a phone that hasn't listed its profiles still has the first one's apps")
+
+let shelves = profileShelves(users: homeUsers + [EmulatorManager.AndroidUser(userId: 13, name: "Empty", isRunning: false)], apps: everyApp)
+expectEqual(shelves.map(\.name), [homeUsers[0].name, "Work", "Other", "Empty"], "one shelf per profile, in Android's order")
+expectEqual(shelves.map(\.apps.count), [2, 1, 1, 0], "a profile with no apps still has its shelf, so something can be added to it")
+expectEqual(profileShelves(users: [], apps: everyApp).map(\.name), [homeUsers[0].name, "Work", "Other"],
+            "with the phone off the shelves come from the apps that were remembered")
+expectEqual(profileShelves(users: [homeUsers[0]], apps: [HomeApp(packageName: "app.a", userId: 0)]).map(\.name), [nil],
+            "one profile has no heading")
+expectEqual(profileShelves(users: [], apps: []).count, 0, "nothing remembered, nothing shown")
+expectEqual(profileShelves(users: [], apps: [HomeApp(packageName: "app.a", userId: 0),
+                                             HomeApp(packageName: "app.a", userId: 10, profileName: "Work")]).map(\.name),
+            ["Personal", "Work"], "apps remembered by an older version still get both headings")
+
+expectEqual(profileName(userId: 0, androidName: "Owner", given: nil), "Personal", "Android's own word for the first profile is never shown")
+expectEqual(profileName(userId: 0, androidName: "Owner", given: "  "), "Personal", "a blank name is no name")
+expectEqual(profileName(userId: 0, androidName: "Owner", given: "Studio"), "Studio", "the name people give wins")
+expectEqual(profileName(userId: 10, androidName: "Work", given: nil), "Work", "a profile made here keeps the name it was made with")
+
+expectEqual(profileInFront(for: 11, users: homeUsers), 0, "a profile that runs beside the first opens on the first's screen")
+expectEqual(profileInFront(for: 12, users: homeUsers), 12, "a separate profile has to come forward itself")
+expectEqual(profileInFront(for: 0, users: homeUsers), 0, "the first profile is its own")
+
+expectEqual(appsToAdd(to: 11, apps: everyApp), ["app.b", "app.c"], "+ offers what the other profiles have")
+expectEqual(appsToAdd(to: 0, apps: everyApp), ["app.c"], "and not what this one already has")
 
 // MARK: pm create-user
+
+expectEqual(AndrossParse.maxUsers(from: "Maximum supported users: 4\n"), 4, "the number of profiles Android holds is read")
+expectEqual(AndrossParse.maxUsers(from: "Error"), nil, "no number, no limit claimed")
 
 expectEqual(AndrossParse.createdUserId(from: "Success: created user id 10\n"), 10, "createdUserId parses id 10")
 expectEqual(AndrossParse.createdUserId(from: "Success: created user id 137"), 137, "createdUserId parses id 137")
@@ -218,8 +249,15 @@ expectEqual(Words.bannedWords(in: "Devices"), ["devices"], "a capital letter doe
 expect(Words.showsText(#"                Text("Devices")"#) && Words.showsText(#"dependencyRow(name: "Android engine", active: true)"#)
        && !Words.showsText(#"let args = ["-avd", name]"#), "a short label on screen is read too; a command's argument is not")
 expect(Words.isProse(Words.spoken(#"Removed \(label), freeing \(humanBytes(image.sizeBytes)) of space."#)), "a sentence with values in it is still a sentence")
-expect(!Words.isProse("dumpsys window | grep -m1 mCurrentFocus=Window") && !Words.isProse("/platform-tools/adb"),
+expect(!Words.isProse("dumpsys window displays | grep -E 'Display: mDisplayId=|mCurrentFocus='") && !Words.isProse("/platform-tools/adb"),
        "commands and paths are not sentences")
+expectEqual(Set(Words.literals(in: #"Text("\(name ?? "Owner") is off — \(count) apps")"#)),
+            Set(["Owner", #"\(name ?? …) is off — \(count) apps"#]), "a default inside a sentence is read as well")
+expectEqual(Words.literals(in: #"log("a \"quoted\" word", transient: "x")"#), [#"a \"quoted\" word"#, "x"], "an escaped quote does not end a sentence")
+expect(Words.scan(#"                ? "\(phone) · \(name ?? "Owner")""#).contains { $0.text == "Owner" && $0.inside },
+       "a default on a line of its own, away from the Text( it belongs to, is still marked as shown")
+expectEqual(Words.literals(in: ##"if line.range(of: #"=\w+ \("#) != nil { log("The emulator stopped") }"##).last, "The emulator stopped",
+            "a pattern written as #\"…\"# does not swallow the sentence after it")
 let strayWords = Words.violations(under: Words.sources)
 for line in strayWords { print("  ✗ " + line) }
 expect(strayWords.isEmpty, "no sentence shown to people uses a word from how andross is built (docs/SPEC-apps-first.md)")
@@ -287,6 +325,20 @@ expectEqual(AndrossParse.focusedPackage(from: "mCurrentFocus=null"), nil, "focus
 expectEqual(AndrossParse.focusedUserId(from: "  mCurrentFocus=Window{4edce42 u11 com.example.app/com.example.app.Main}"), 11,
             "focusedUserId reads whose copy is in front")
 expectEqual(AndrossParse.focusedUserId(from: "mCurrentFocus=null"), nil, "focusedUserId nil on null focus")
+// Captured from Android 14 with the screen stream running: the stream's own
+// display comes first and has nothing in focus.
+let twoDisplays = """
+  Display: mDisplayId=5
+  mCurrentFocus=null
+  Display: mDisplayId=0 (organized)
+  mCurrentFocus=Window{2f00cee u12 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+"""
+expectEqual(AndrossParse.screenFocusLine(from: twoDisplays).flatMap(AndrossParse.focusedUserId(from:)), 12,
+            "the phone's own screen is asked, not the stream's display")
+expectEqual(AndrossParse.screenFocusLine(from: "  Display: mDisplayId=0 (organized)\n  mCurrentFocus=null\n  Display: mDisplayId=10\n  mCurrentFocus=Window{1 u0 app.other/app.other.Main}"),
+            "  mCurrentFocus=null", "nothing in focus on the phone's screen is the answer, whatever another display shows")
+expectEqual(AndrossParse.screenFocusLine(from: "  mCurrentFocus=null\n  mCurrentFocus=Window{1 u0 app.a/app.a.Main}").flatMap(AndrossParse.focusedPackage(from:)), "app.a",
+            "an Android that does not name its displays still answers")
 expectEqual(AndrossParse.focusedPackage(from: ""), nil, "focusedPackage nil on empty")
 
 let launcherOutput = """
