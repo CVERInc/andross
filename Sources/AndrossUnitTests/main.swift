@@ -159,6 +159,17 @@ expect(settings.contains("image.sysdir.1=system-images/android-34/google_apis_pl
 expect(settings.contains("hw.mainKeys=no\n"), "Android keeps its navigation bar")
 expect(settings.contains("hw.lcd.width=1080\nhw.lcd.height=2400\nhw.lcd.density=440\n"), "the screen is the one asked for")
 expect(settings.hasSuffix("avd.ini.displayname=Work hw.ramSize=1\n"), "a name cannot smuggle in a setting")
+expectEqual(AndrossParse.phoneSettings("a=1\navd.ini.displayname=Old\nb=2\n", renamedTo: "New Name"), "a=1\navd.ini.displayname=New Name\nb=2\n",
+            "renaming a phone changes its name line and nothing else")
+expectEqual(AndrossParse.phoneSettings("a=1\nb=2\n", renamedTo: "工作"), "a=1\nb=2\navd.ini.displayname=工作\n",
+            "a phone that had no name line gets one, before the final line break")
+expectEqual(AndrossParse.phoneSettings("a=1\nb=2", renamedTo: "N"), "a=1\nb=2\navd.ini.displayname=N",
+            "and at the end when there is no final line break")
+expectEqual(AndrossParse.phoneSettings("avd.ini.displayname = Old\nx=1\navd.ini.displayname=Other\n", renamedTo: "A\nx=9"), "avd.ini.displayname=A x=9\nx=1\n",
+            "a typed line break cannot start a setting, and a second name line does not survive")
+expectEqual(AndrossParse.phoneSettings("a=1\navd.ini.displayname=Old\n", renamedTo: "  "), "a=1\n", "an empty name takes the line away")
+expectEqual(AndrossParse.phoneSettings("avd.ini.displaynameX=1\n", renamedTo: "N"), "avd.ini.displaynameX=1\navd.ini.displayname=N\n",
+            "a setting that only starts like the name is left alone")
 expectEqual(settings.components(separatedBy: "hw.ramSize=").count, 3, "and the memory is said once as a setting, once inside that name")
 expect(!AndrossParse.phoneSettings(displayName: "", apiLevel: 34, tag: "default", width: 1, height: 1, density: 1).contains("displayname"),
        "no name, no empty name line")

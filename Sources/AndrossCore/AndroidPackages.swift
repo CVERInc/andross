@@ -202,10 +202,41 @@ extension AndrossParse {
             "hw.keyboard.lid=yes",
             "disk.dataPartition.size=\(storageGiB)G",
         ]
-        // One line, whatever was typed: a line break would start a setting.
-        let name = displayName.components(separatedBy: .newlines).joined(separator: " ")
-        if !name.isEmpty { lines.append("avd.ini.displayname=\(name)") }
+        if let line = shownNameLine(displayName) { lines.append(line) }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The settings line that gives a phone the name people see, or none
+    /// for an empty name. One line, whatever was typed: a line break would
+    /// start a setting.
+    static func shownNameLine(_ typed: String) -> String? {
+        let name = typed.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : "avd.ini.displayname=\(name)"
+    }
+
+    /// A phone's settings with the name people see changed, and every other
+    /// line as it was. An empty name takes the line away, which leaves the
+    /// phone showing the name of its folder.
+    public static func phoneSettings(_ settings: String, renamedTo typed: String) -> String {
+        let key = "avd.ini.displayname"
+        var lines = settings.components(separatedBy: "\n")
+        let isName: (String) -> Bool = { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix(key) else { return false }
+            return trimmed.dropFirst(key.count).trimmingCharacters(in: .whitespaces).hasPrefix("=")
+        }
+        let new = shownNameLine(typed)
+        if let at = lines.firstIndex(where: isName) {
+            // The first such line is the one that is read; any other goes.
+            lines = lines.enumerated().filter { $0.offset == at || !isName($0.element) }.map(\.element)
+            if let new { lines[at] = new } else { lines.remove(at: at) }
+        } else if let new {
+            // Before the empty last piece a final line break leaves.
+            let end = lines.last == "" ? lines.count - 1 : lines.count
+            lines.insert(new, at: end)
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
