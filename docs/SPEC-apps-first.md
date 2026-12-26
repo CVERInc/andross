@@ -90,6 +90,7 @@ with no phones and no engine; sizes read from Google's package list.
 | 24 | to their app | A phone's name was fixed when it was made; the person who made andross could not find where to change theirs. The phones list has a pencil. It changes one line of the phone's settings and nothing else, and works while the phone is on. The dock's first tile is a phone again: it had become a screen with a play mark when the phones list left the dock. | done |
 | 25 | nothing lost | Turning a phone off pulled its plug: the emulator was ended, not Android shut down. A file written a second before came back empty. A phone that kept no copy of its memory lost whatever its apps had not yet forced to disk, every time it was turned off or andross quit. Now Android is asked to shut down and given twenty seconds; only what is left after that is ended. 5 s where the plug took 3. The request has a limit of its own, since a wedged phone can leave it hanging. adb stops listing a phone before Android has finished writing, so off means the process is gone, not that adb is quiet; one stop waits for another, where a quit half a second after turning off used to end the phone mid-write (run: both off after 6 s, the file whole). While Android turns off nothing can be started, and the screen says so. | done |
 | 26 | — | A second reviewer who had not seen the code read 9 to 12 of the changes above and reported twelve defects, three of them serious; 14 and 25 carry those. The rest: deleting a phone that was off turned off the one that was on (now only the phone being deleted is stopped); the explanation at the first quit would have held up the Mac shutting down (not shown for a quit the Mac asks for); a phone that cannot start raised an alert at every open (a start nobody pressed for fails into the log, and takes nobody away from the screen they are on); an .apk or a notification opened while Android was starting was dropped (it waits for the start); the first card kept the numbers of a choice that had not gone through; "Try Again" counted room a partial download already held and could show terms twice. | done |
+| 27 | nothing left behind | An emulator that did not respond was asked once to end and then forgotten: turning off said "shut down", quitting went through, and the emulator stayed, holding its memory, with nothing left to turn it off. Now one that has not gone three seconds after being asked is ended outright. Run with the emulator frozen: gone 14 s after turning off, and the phone started again afterwards (12 s) with its files. | done |
 | 16 | — | Every start forced the phone's DNS to 8.8.8.8, whatever network the Mac was on. It dated from the first commit with no reason given; it is a common cure for an Android that cannot resolve names. It also kept a phone from resolving what only the Mac's own network resolves. Watched on 2026-12-25 and again on 2026-12-26, on one Mac whose resolver is a private one: without the setting names resolved 4 s and 2 s after Android was up (with it, 2 s), and the Play Store opened. (A first look said they did not: it asked before the network was up, in both cases.) Removed, as a change of its own. Not watched: another network, a Mac behind a proxy or a captive portal. | done |
 
 ## What each piece must do to be done
@@ -173,10 +174,15 @@ removes only what andross put there, and phones go to the Trash.
    on and off, as macOS reported it. After the second review (26): turning
    off and quitting half a second later; a start asked for while turning
    off; a phone with a copy of its memory left by a session ended the old
-   way. Not run: a login (the switch was set and cleared, nobody logged
-   out), a quit asked for by the Mac shutting down, a phone that refuses to
-   shut down and has to be ended, a phone turned off from inside Android
-   just before a quit, an .apk opened during a start, two phones.
+   way. On 2026-12-26: a phone powered off from inside Android and
+   andross quit a second later (both gone after 5 s, the file written just
+   before read back whole; adb still listed the phone at that second, so
+   the stretch where it no longer does was not the one met); an .apk handed
+   in while Android was starting, installed once it was up; with two
+   phones, the one that was off deleted while the other stayed on; a frozen
+   emulator (27). Not run: a login (the switch was set and cleared, nobody
+   logged out), a quit asked for by the Mac shutting down, two phones on at
+   once.
 
 ## Where the limit is
 
