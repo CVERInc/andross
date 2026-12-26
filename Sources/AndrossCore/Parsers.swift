@@ -17,6 +17,20 @@ public enum AndrossParse {
         return serials
     }
 
+    /// Processes as `lsof -FpR` gives them: a line `p` with a process's
+    /// number, then `R` with its parent's, then its files.
+    public static func lsofProcesses(_ lines: [String]) -> [(pid: Int32, parent: Int32?)] {
+        var found: [(pid: Int32, parent: Int32?)] = []
+        for line in lines {
+            if line.hasPrefix("p"), let pid = Int32(line.dropFirst()) {
+                found.append((pid, nil))
+            } else if line.hasPrefix("R"), !found.isEmpty, found[found.count - 1].parent == nil {
+                found[found.count - 1].parent = Int32(line.dropFirst())
+            }
+        }
+        return found
+    }
+
     /// Everything `adb devices` lists, with the state it gives each: a
     /// serial, a tab, a state. adb's heading and its own start-up lines have
     /// no tab in them.

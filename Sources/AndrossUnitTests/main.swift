@@ -939,6 +939,11 @@ expectEqual(listed("List of devices attached\nemulator-5554\tdevice\n7d083b51\tu
 expectEqual(listed("List of devices attached\nemulator-5554\toffline\r\n"), ["emulator-5554=offline"],
             "a state is read without what trails it")
 
+func connected(_ lines: [String]) -> [String] { AndrossParse.lsofProcesses(lines).map { "\($0.pid)<\($0.parent.map(String.init) ?? "?")" } }
+expectEqual(connected(["p31219", "R1", "f4", "p31221", "R900", "f3"]), ["31219<1", "31221<900"], "each connected process is read with its parent")
+expectEqual(connected(["p7", "f3", "p8", "R2"]), ["7<?", "8<2"], "a parent is not borrowed from the next process")
+expectEqual(connected([]), [], "nothing connected is nobody")
+
 // MARK: result
 
 if failures > 0 {

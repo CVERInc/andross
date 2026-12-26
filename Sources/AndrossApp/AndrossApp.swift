@@ -222,7 +222,8 @@ final class AppModel: ObservableObject {
         }
     }
     private func followNotifications() {
-        NotificationRelay.shared.follow(macNotifications ? activeSerial : nil)
+        // Not on the way out: the feed asks after the phone through adb.
+        NotificationRelay.shared.follow(macNotifications && !quitting ? activeSerial : nil)
     }
     /// The profile whose "+" list is open on home.
     @Published var addingToProfile: Int? = nil
@@ -687,6 +688,7 @@ final class AppModel: ObservableObject {
     // MARK: - Identity Management
     
     func refreshIdentities() {
+        guard !quitting else { return }
         let given = profileNames
         let namesAsOf = namesChanged
         Task.detached(priority: .userInitiated) {
@@ -2552,7 +2554,7 @@ struct ContentView: View {
                             } else {
                                 // No bar: one that takes up room would
                                 // push the apps off the dock's columns.
-                                ScrollView(showsIndicators: false) {
+                                ScrollView {
                                     VStack(spacing: 24) {
                                         ForEach(model.shelves) { shelf in
                                             shelfView(shelf)
@@ -2562,6 +2564,7 @@ struct ContentView: View {
                                     .padding(.top, 18)
                                     .padding(.bottom, 8)
                                 }
+                                .scrollIndicators(.never)
                             }
 
                             // Dock: four steady tiles, and only what is reached
