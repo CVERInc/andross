@@ -384,6 +384,8 @@ extension EmulatorManager {
             try? fm.removeItem(at: destination)
             try fm.moveItem(at: top[0], to: destination)
         } catch { return .couldNotUnpack }
+        // If that was adb arriving: its helper, before anything asks adb.
+        startAdbHelper()
         try? fm.removeItem(at: archive)
         return nil
     }

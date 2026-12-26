@@ -928,6 +928,22 @@ expectEqual(roundTrip, expectedAVCC, "Annex-B -> split -> AVCC round-trips to th
 
 expectEqual(AndrossParse.h264NALUnitType([]), nil, "h264NALUnitType nil on an empty unit")
 
+// MARK: adb's helper
+
+func listed(_ output: String) -> [String] { AndrossParse.adbListed(output).map { "\($0.serial)=\($0.state)" } }
+expectEqual(listed("List of devices attached\n\n"), [], "an empty adb list has no device")
+expectEqual(listed("* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\n"), [],
+            "adb's own start-up lines are not devices")
+expectEqual(listed("List of devices attached\nemulator-5554\tdevice\n7d083b51\tunauthorized\n"),
+            ["emulator-5554=device", "7d083b51=unauthorized"], "every line is read with its state, a phone not yet allowed included")
+expectEqual(listed("List of devices attached\nemulator-5554\toffline\r\n"), ["emulator-5554=offline"],
+            "a state is read without what trails it")
+
+func connected(_ lines: [String]) -> [String] { AndrossParse.lsofProcesses(lines).map { "\($0.pid)<\($0.parent.map(String.init) ?? "?")" } }
+expectEqual(connected(["p31219", "R1", "f4", "p31221", "R900", "f3"]), ["31219<1", "31221<900"], "each connected process is read with its parent")
+expectEqual(connected(["p7", "f3", "p8", "R2"]), ["7<?", "8<2"], "a parent is not borrowed from the next process")
+expectEqual(connected([]), [], "nothing connected is nobody")
+
 // MARK: result
 
 if failures > 0 {

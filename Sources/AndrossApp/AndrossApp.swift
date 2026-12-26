@@ -72,10 +72,14 @@ final class AndrossAppDelegate: NSObject, NSApplicationDelegate {
         }
         // From here nothing gets started, a start on open included.
         model.quitting = true
+        // Nor asked after: the feed would otherwise go on trying to reach a
+        // phone that is being turned off, through adb.
+        NotificationRelay.shared.follow(nil)
         // Android shuts down properly, which takes a few seconds.
         if androidOn { model.showTurningOff() }
         DispatchQueue.global(qos: .userInitiated).async {
             _ = EmulatorManager.shared.stopAll()
+            EmulatorManager.shared.stopAdbHelperIfOurs()
             // Through the run loop, not the main queue: while andross waits
             // to quit the queue is not served if the quit itself was asked
             // for from a job on it, and the answer would never arrive.
@@ -138,6 +142,11 @@ struct AndrossApp: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Close Window") { AppModel.shared.hideWindow() }
                     .keyboardShortcut("w")
+            }
+            // Where a Mac app keeps its settings: its own menu, and ⌘,.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { AppModel.shared.openSettings() }
+                    .keyboardShortcut(",")
             }
         }
     }
@@ -213,7 +222,8 @@ final class AppModel: ObservableObject {
         }
     }
     private func followNotifications() {
-        NotificationRelay.shared.follow(macNotifications ? activeSerial : nil)
+        // Not on the way out: the feed asks after the phone through adb.
+        NotificationRelay.shared.follow(macNotifications && !quitting ? activeSerial : nil)
     }
     /// The profile whose "+" list is open on home.
     @Published var addingToProfile: Int? = nil
@@ -384,6 +394,14 @@ final class AppModel: ObservableObject {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         windowDidReturn()
+    }
+
+    /// From the menu or ⌘,: the window comes forward on Settings, whatever
+    /// it was showing or wherever it had been put away.
+    func openSettings() {
+        showWindow(restoring: false)
+        addingToProfile = nil
+        withAnimation(.easeIn(duration: 0.15)) { activeApp = .settings }
     }
 
     /// Streaming to a window nobody can see is only heat.
@@ -670,6 +688,7 @@ final class AppModel: ObservableObject {
     // MARK: - Identity Management
     
     func refreshIdentities() {
+        guard !quitting else { return }
         let given = profileNames
         let namesAsOf = namesChanged
         Task.detached(priority: .userInitiated) {
@@ -700,7 +719,7 @@ final class AppModel: ObservableObject {
                 // apps. Taking that at face value emptied the home grid.
                 guard self.boot == nil || self.boot?.end == .up else { return }
                 // One on its way down answers the same way.
-                guard !self.stopping else { return }
+                guard !self.stopping, !self.quitting else { return }
                 // A name changed while this was looking: look again with it.
                 guard namesAsOf == self.namesChanged else {
                     self.refreshIdentities()
@@ -948,6 +967,9 @@ final class AppModel: ObservableObject {
                 guard self.boot?.id == run.id else { return }
                 self.boot = nil
                 self.afterStart = nil
+                // A start cut short by quitting did not fail: nothing to
+                // say, and nothing more to ask adb.
+                guard !self.quitting else { return }
                 self.refreshIdentities()
                 self.log("Couldn't start [\(shown)] — \(reason)")
                 if !unasked { self.presentLaunchFailure(name: shown, reason: reason) }
@@ -993,7 +1015,7 @@ final class AppModel: ObservableObject {
                 && manager.launchUntilForeground(serial: serial, packageName: app.packageName, userId: app.userId)
         }, finish: { _, launched in
             if !launched {
-                self.log("\(appName) didn't open — tap it again.")
+                self.log("\(appName) didn't open — click it again.")
             } else if self.headlessBoot {
                 self.openScreen(forApp: true)
             }
@@ -1348,7 +1370,7 @@ final class AppModel: ObservableObject {
                 && manager.launchUntilForeground(serial: serial, packageName: installed, userId: 0)
             await MainActor.run {
                 guard launched else {
-                    self.log("\(AppCatalog.displayName(for: installed)) didn't open — tap it to try again.")
+                    self.log("\(AppCatalog.displayName(for: installed)) didn't open — click it to try again.")
                     return
                 }
                 // Only when the phone has no window of its own; otherwise the
@@ -2530,6 +2552,8 @@ struct ContentView: View {
                                 noAppsYet
                                 Spacer()
                             } else {
+                                // No bar: one that takes up room would
+                                // push the apps off the dock's columns.
                                 ScrollView {
                                     VStack(spacing: 24) {
                                         ForEach(model.shelves) { shelf in
@@ -2540,12 +2564,13 @@ struct ContentView: View {
                                     .padding(.top, 18)
                                     .padding(.bottom, 8)
                                 }
+                                .scrollIndicators(.never)
                             }
 
                             // Dock: four steady tiles, and only what is reached
                             // for daily. Upkeep lives in Settings. Labels reveal
                             // on hover.
-                            HStack(spacing: model.isLandscape ? 40 : 16) {
+                            HStack(spacing: HomeGrid.gap(landscape: model.isLandscape)) {
                                 dockIcon(title: "Android", icon: "iphone", showLabel: dockHovering) {
                                     model.openPhone()
                                 }
@@ -2759,7 +2784,7 @@ struct ContentView: View {
         if model.activeSerial != nil { return several ? model.activeDisplayName : nil }
         guard !model.homeApps.isEmpty else { return nil }
         let name = several ? model.targetPhone.map(model.displayName) : nil
-        return "\(name ?? "Android") is off — tap an app to start it."
+        return "\(name ?? "Android") is off — click an app to start it."
     }
 
     private var noAppsYet: some View {
@@ -2789,11 +2814,14 @@ struct ContentView: View {
     @ViewBuilder
     private func shelfView(_ shelf: ProfileShelf) -> some View {
         let offered = model.activeSerial != nil ? appsToAdd(to: shelf.userId, apps: model.homeApps) : []
-        let columns = model.isLandscape ? 6 : 3
+        // The dock's own columns, continued upwards: an app sits exactly
+        // above a dock tile, as on an iPhone.
+        let pitch = HomeGrid.pitch(landscape: model.isLandscape)
+        let columns = HomeGrid.columns(landscape: model.isLandscape)
         // The grid's width, and how far an icon sits inside its cell: the name
         // starts where the first icon does and "+" ends where the last one does.
-        let gridWidth = CGFloat(columns) * 86 + CGFloat(columns - 1) * 18
-        let inset: CGFloat = (86 - 58) / 2
+        let gridWidth = CGFloat(columns) * pitch
+        let inset: CGFloat = (pitch - HomeGrid.tile) / 2
         VStack(alignment: .leading, spacing: 12) {
             if let name = shelf.name {
                 HStack(spacing: 6) {
@@ -2854,7 +2882,7 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, inset)
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 18), count: columns), spacing: 20) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(pitch), spacing: 0), count: columns), spacing: 20) {
                     ForEach(shelf.apps) { app in
                         androidAppIcon(app, dimmed: model.activeSerial == nil) {
                             if model.activeSerial != nil {
@@ -2937,9 +2965,9 @@ struct ContentView: View {
                 Image(systemName: icon)
                     .font(.system(size: 24))
                     .foregroundStyle(tint)
-                    .frame(width: 58, height: 58)
+                    .frame(width: HomeGrid.tile, height: HomeGrid.tile)
                     .background(Color.white.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: HomeGrid.corner, style: .continuous))
 
                 if showLabel {
                     Text(title)
@@ -2983,8 +3011,8 @@ struct ContentView: View {
                             )
                     }
                 }
-                .frame(width: 58, height: 58)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .frame(width: HomeGrid.tile, height: HomeGrid.tile)
+                .clipShape(RoundedRectangle(cornerRadius: HomeGrid.corner, style: .continuous))
                 .opacity(dimmed ? 0.55 : 1)
 
                 Text(name)
@@ -2992,7 +3020,7 @@ struct ContentView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(Color.white.opacity(dimmed ? 0.6 : 0.9))
-                    .frame(maxWidth: 82)
+                    .frame(maxWidth: HomeGrid.pitch(landscape: model.isLandscape) - 4)
 
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -3001,6 +3029,20 @@ struct ContentView: View {
         .help(app.profileName.map { "\(name) · \($0)" } ?? name)
         .accessibilityLabel(app.profileName.map { "\(name), \($0)" } ?? name)
     }
+}
+
+/// One set of measures for the home screen and the dock under it, so that
+/// neither can be changed without the other: a tile is the same size in
+/// both, and the home screen's columns are the dock's.
+enum HomeGrid {
+    static let tile: CGFloat = 58
+    static let corner: CGFloat = 14
+    /// Between two tiles.
+    static func gap(landscape: Bool) -> CGFloat { landscape ? 40 : 16 }
+    /// From one tile's edge to the next one's.
+    static func pitch(landscape: Bool) -> CGFloat { tile + gap(landscape: landscape) }
+    /// The dock has four; a wide window fits one more on each side of them.
+    static func columns(landscape: Bool) -> Int { landscape ? 6 : 4 }
 }
 
 // APP VIEW 1: Devices app

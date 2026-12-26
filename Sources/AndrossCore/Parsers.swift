@@ -17,6 +17,31 @@ public enum AndrossParse {
         return serials
     }
 
+    /// Processes as `lsof -FpR` gives them: a line `p` with a process's
+    /// number, then `R` with its parent's, then its files.
+    public static func lsofProcesses(_ lines: [String]) -> [(pid: Int32, parent: Int32?)] {
+        var found: [(pid: Int32, parent: Int32?)] = []
+        for line in lines {
+            if line.hasPrefix("p"), let pid = Int32(line.dropFirst()) {
+                found.append((pid, nil))
+            } else if line.hasPrefix("R"), !found.isEmpty, found[found.count - 1].parent == nil {
+                found[found.count - 1].parent = Int32(line.dropFirst())
+            }
+        }
+        return found
+    }
+
+    /// Everything `adb devices` lists, with the state it gives each: a
+    /// serial, a tab, a state. adb's heading and its own start-up lines have
+    /// no tab in them.
+    public static func adbListed(_ output: String) -> [(serial: String, state: String)] {
+        output.components(separatedBy: .newlines).compactMap { line in
+            let parts = line.split(separator: "\t", omittingEmptySubsequences: true)
+            guard parts.count >= 2 else { return nil }
+            return (String(parts[0]), parts[1].trimmingCharacters(in: .whitespaces))
+        }
+    }
+
     /// Parse `pm list users` output into user records.
     /// Lines look like: `UserInfo{0:Owner:c13} running` or `UserInfo{10:work:410}`.
     /// The name is whatever the user typed, colons included, so the id is read
