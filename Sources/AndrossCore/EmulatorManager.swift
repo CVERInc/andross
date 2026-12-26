@@ -384,7 +384,10 @@ public final class EmulatorManager: Sendable {
     public func startAVDObserved(name: String, headless: Bool = false) -> LaunchObservation? {
         guard emulatorInstalled else { return nil }
 
-        var args = ["-avd", name, "-gpu", "host", "-memory", "2048", "-dns-server", "8.8.8.8"]
+        // No DNS server is named: the phone asks the ones the Mac uses, and
+        // so resolves what the Mac resolves, names of a private network
+        // included.
+        var args = ["-avd", name, "-gpu", "host", "-memory", "2048"]
         // Fresh, and with no copy of its memory kept on the way down; see
         // "Saved starts".
         args.append(savedStartArgument(forPhone: name))
