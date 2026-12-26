@@ -930,13 +930,14 @@ expectEqual(AndrossParse.h264NALUnitType([]), nil, "h264NALUnitType nil on an em
 
 // MARK: adb's helper
 
-expect(!AndrossParse.adbListsAnyDevice("List of devices attached\n\n"), "an empty adb list has no device")
-expect(!AndrossParse.adbListsAnyDevice("* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\n"),
-       "adb's own start-up lines are not devices")
-expect(AndrossParse.adbListsAnyDevice("List of devices attached\nemulator-5554\tdevice\n"), "an emulator is a device")
-expect(AndrossParse.adbListsAnyDevice("List of devices attached\n7d083b51\tunauthorized\n"),
-       "a phone on a cable counts before it is allowed")
-expect(AndrossParse.adbListsAnyDevice("List of devices attached\nemulator-5554\toffline\n"), "an offline one counts too")
+func listed(_ output: String) -> [String] { AndrossParse.adbListed(output).map { "\($0.serial)=\($0.state)" } }
+expectEqual(listed("List of devices attached\n\n"), [], "an empty adb list has no device")
+expectEqual(listed("* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\n"), [],
+            "adb's own start-up lines are not devices")
+expectEqual(listed("List of devices attached\nemulator-5554\tdevice\n7d083b51\tunauthorized\n"),
+            ["emulator-5554=device", "7d083b51=unauthorized"], "every line is read with its state, a phone not yet allowed included")
+expectEqual(listed("List of devices attached\nemulator-5554\toffline\r\n"), ["emulator-5554=offline"],
+            "a state is read without what trails it")
 
 // MARK: result
 

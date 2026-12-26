@@ -17,13 +17,14 @@ public enum AndrossParse {
         return serials
     }
 
-    /// Whether `adb devices` lists anything at all, in whatever state: a
-    /// phone on a cable that has not been allowed yet is still somebody's.
-    public static func adbListsAnyDevice(_ output: String) -> Bool {
-        output.components(separatedBy: .newlines).contains { line in
-            // A device is a serial, a tab and a state; adb's heading and
-            // its own start-up lines have no tab in them.
-            line.split(separator: "\t", omittingEmptySubsequences: true).count >= 2
+    /// Everything `adb devices` lists, with the state it gives each: a
+    /// serial, a tab, a state. adb's heading and its own start-up lines have
+    /// no tab in them.
+    public static func adbListed(_ output: String) -> [(serial: String, state: String)] {
+        output.components(separatedBy: .newlines).compactMap { line in
+            let parts = line.split(separator: "\t", omittingEmptySubsequences: true)
+            guard parts.count >= 2 else { return nil }
+            return (String(parts[0]), parts[1].trimmingCharacters(in: .whitespaces))
         }
     }
 

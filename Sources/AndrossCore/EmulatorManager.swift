@@ -14,9 +14,8 @@ public final class EmulatorManager: Sendable {
     public let androidHome: String
 
     private init() {
-        // Before andross runs adb for the first time, which starts the helper.
-        adbHelperWasThere = Self.adbHelperListening()
-        defer { if !adbHelperWasThere { startAdbHelper() } }
+        // Before anything else here runs adb.
+        defer { startAdbHelper() }
         let fm = FileManager.default
         let own = Self.ownAndroidHome, earlier = Self.earlierAndroidHome
         // Only when it can be added to: another version of Android would
@@ -112,56 +111,92 @@ public final class EmulatorManager: Sendable {
     // MARK: - adb's helper
     //
     // The first adb command starts a helper that stays for good: it was
-    // still there after andross had quit. One that andross started goes when
-    // andross does, unless something else has come to depend on it.
+    // still there after andross had quit. andross starts it itself, notes
+    // which process that is, and stops that one when it quits. A helper it
+    // has no note of is somebody else's, and so is one that somebody else
+    // has since come to use.
 
-    /// Whether the helper was already running when andross opened: then it
-    /// is somebody else's, and is left alone.
-    private let adbHelperWasThere: Bool
+    private let helperLock = NSLock()
+    private nonisolated(unsafe) var leaving = false
+    private static let helperNote = "adbHelperStartedByAndross"
 
     private static var adbHelperPort: String {
         ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"] ?? "5037"
     }
 
-    private static func adbHelperListening() -> Bool {
-        Shell.run(["/usr/bin/nc", "-z", "-G", "1", "127.0.0.1", adbHelperPort], timeout: 3).ok
+    private static func lsof(_ state: String, _ format: String) -> [String] {
+        Shell.run(["/usr/sbin/lsof", "-nP", "-iTCP:\(adbHelperPort)", "-sTCP:\(state)", format], timeout: 3)
+            .stdout.split(whereSeparator: \.isNewline).map(String.init)
+    }
+
+    /// The process answering adb commands, if there is one.
+    private static func adbHelperPid() -> Int32? {
+        lsof("LISTEN", "-t").first.flatMap { Int32($0) }
+    }
+
+    /// A process by its number and the moment it started: the number alone
+    /// comes round again.
+    private static func mark(of pid: Int32) -> String? {
+        let started = Shell.run(["/bin/ps", "-o", "lstart=", "-p", "\(pid)"], timeout: 3)
+        let when = started.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return started.ok && !when.isEmpty ? "\(pid) \(when)" : nil
     }
 
     /// Start the helper, alone, before anything else runs adb. Several adb
     /// commands started together with no helper each start one, and all but
     /// the first abort: macOS files a crash report for each, one every time
     /// andross opened (seen 2026-12-26). Started alone it took 0.06 s.
+    /// The note of it is kept past this run of andross: one that outlives a
+    /// crash is still known next time.
     func startAdbHelper() {
-        guard FileManager.default.fileExists(atPath: adbPath), !Self.adbHelperListening() else { return }
-        Shell.run([adbPath, "start-server"], timeout: 10)
+        helperLock.lock()
+        defer { helperLock.unlock() }
+        guard !leaving, FileManager.default.fileExists(atPath: adbPath), Self.adbHelperPid() == nil,
+              Shell.run([adbPath, "start-server"], timeout: 10).ok,
+              let pid = Self.adbHelperPid(), let mark = Self.mark(of: pid) else { return }
+        UserDefaults.standard.set(mark, forKey: Self.helperNote)
     }
 
-    /// At quit, once Android is off: stop the helper andross started. Not
-    /// when it was there before andross, and not while it lists a device: a
-    /// phone on a cable or another tool's emulator is somebody using it.
+    /// At quit, once Android is off: stop the helper, if it is the one
+    /// andross started and nobody else is using it. Using it is being
+    /// connected to it, or having a device on its list. A phone andross has
+    /// just turned off stays listed as offline for a moment after its
+    /// process has gone (seen 2026-12-26), and is given that moment; for
+    /// anything else on the list there is no waiting.
     public func stopAdbHelperIfOurs() {
-        guard !adbHelperWasThere, FileManager.default.fileExists(atPath: adbPath),
-              Self.adbHelperListening() else { return }
-        // A phone andross has just turned off is still listed, as offline,
-        // for a moment after its process has gone: seen 2026-12-26. It is
-        // given that moment to leave the list; what is listed after it is
-        // somebody else's.
+        helperLock.lock()
+        defer { helperLock.unlock() }
+        // Nothing here starts one again on the way out.
+        leaving = true
+        guard FileManager.default.fileExists(atPath: adbPath),
+              let pid = Self.adbHelperPid(), let mark = Self.mark(of: pid),
+              UserDefaults.standard.string(forKey: Self.helperNote) == mark else { return }
         let deadline = Date().addingTimeInterval(2)
         while true {
+            // Both ends of every connection are listed, a process as a
+            // line beginning with p; the helper's own end is not somebody
+            // else.
+            let others = Self.lsof("ESTABLISHED", "-Fp").filter { $0.hasPrefix("p") && $0 != "p\(pid)" }
+            guard others.isEmpty else { return }
             let listed = Shell.run([adbPath, "devices"], timeout: 5)
             guard listed.ok else { return }
-            if !AndrossParse.adbListsAnyDevice(listed.stdout) { break }
-            guard Date() < deadline else { return }
+            let devices = AndrossParse.adbListed(listed.stdout)
+            if devices.isEmpty { break }
+            guard devices.allSatisfy({ $0.serial.hasPrefix("emulator-") && $0.state == "offline" }),
+                  Date() < deadline else { return }
             Thread.sleep(forTimeInterval: 0.2)
         }
         Shell.run([adbPath, "kill-server"], timeout: 5)
+        UserDefaults.standard.removeObject(forKey: Self.helperNote)
     }
 
     // MARK: - Device enumeration
 
     /// Serials of all emulators currently visible to adb (booted enough to register).
     public func connectedEmulators() -> [String] {
-        let result = Shell.run([adbPath, "devices"])
+        // With a limit: a helper that has stopped answering would otherwise
+        // hold up everything that asks, quitting included.
+        let result = Shell.run([adbPath, "devices"], timeout: 5)
         guard result.ok else { return [] }
         return AndrossParse.emulatorSerials(from: result.stdout)
     }

@@ -72,6 +72,9 @@ final class AndrossAppDelegate: NSObject, NSApplicationDelegate {
         }
         // From here nothing gets started, a start on open included.
         model.quitting = true
+        // Nor asked after: the feed would otherwise go on trying to reach a
+        // phone that is being turned off, through adb.
+        NotificationRelay.shared.follow(nil)
         // Android shuts down properly, which takes a few seconds.
         if androidOn { model.showTurningOff() }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -396,6 +399,7 @@ final class AppModel: ObservableObject {
     /// it was showing or wherever it had been put away.
     func openSettings() {
         showWindow(restoring: false)
+        addingToProfile = nil
         withAnimation(.easeIn(duration: 0.15)) { activeApp = .settings }
     }
 
@@ -961,6 +965,9 @@ final class AppModel: ObservableObject {
                 guard self.boot?.id == run.id else { return }
                 self.boot = nil
                 self.afterStart = nil
+                // A start cut short by quitting did not fail: nothing to
+                // say, and nothing more to ask adb.
+                guard !self.quitting else { return }
                 self.refreshIdentities()
                 self.log("Couldn't start [\(shown)] — \(reason)")
                 if !unasked { self.presentLaunchFailure(name: shown, reason: reason) }
@@ -2543,7 +2550,9 @@ struct ContentView: View {
                                 noAppsYet
                                 Spacer()
                             } else {
-                                ScrollView {
+                                // No bar: one that takes up room would
+                                // push the apps off the dock's columns.
+                                ScrollView(showsIndicators: false) {
                                     VStack(spacing: 24) {
                                         ForEach(model.shelves) { shelf in
                                             shelfView(shelf)
