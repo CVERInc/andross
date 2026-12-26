@@ -118,7 +118,14 @@ public final class EmulatorManager: Sendable {
     // question asked here, the helper is left.
 
     private let helperLock = NSLock()
-    private nonisolated(unsafe) var leaving = false
+    /// Set once andross is on its way out and its phones are off. Under a
+    /// lock of its own: the helper's is held across slow commands.
+    private let leavingLock = NSLock()
+    private nonisolated(unsafe) var leavingNow = false
+    private var leaving: Bool {
+        get { leavingLock.lock(); defer { leavingLock.unlock() }; return leavingNow }
+        set { leavingLock.lock(); leavingNow = newValue; leavingLock.unlock() }
+    }
     private static let helperNote = "adbHelperStartedByAndross"
 
     private static var adbHelperPort: String {
@@ -189,7 +196,9 @@ public final class EmulatorManager: Sendable {
     public func stopAdbHelperIfOurs() {
         helperLock.lock()
         defer { helperLock.unlock() }
-        // Nothing here starts one again on the way out.
+        // Nothing starts one again on the way out: not this, and not an adb
+        // command still being repeated for a phone that is now off, which
+        // would start a helper of its own a moment after this one is gone.
         leaving = true
         guard FileManager.default.fileExists(atPath: adbPath),
               case .running(let pid) = Self.adbHelper(), isOurs(pid) else { return }
@@ -218,6 +227,7 @@ public final class EmulatorManager: Sendable {
 
     /// Serials of all emulators currently visible to adb (booted enough to register).
     public func connectedEmulators() -> [String] {
+        guard !leaving else { return [] }
         let result = Shell.run([adbPath, "devices"])
         guard result.ok else { return [] }
         return AndrossParse.emulatorSerials(from: result.stdout)
@@ -268,7 +278,8 @@ public final class EmulatorManager: Sendable {
     /// Run an adb command pinned to a specific device serial.
     @discardableResult
     func adb(_ serial: String, _ args: [String], stdin: String? = nil, timeout: TimeInterval? = nil) -> Shell.Result {
-        Shell.run([adbPath, "-s", serial] + args, stdin: stdin, timeout: timeout)
+        guard !leaving else { return Shell.Result(status: -1, stdout: "", stderr: "") }
+        return Shell.run([adbPath, "-s", serial] + args, stdin: stdin, timeout: timeout)
     }
 
     // MARK: - AVD lifecycle

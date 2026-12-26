@@ -719,7 +719,7 @@ final class AppModel: ObservableObject {
                 // apps. Taking that at face value emptied the home grid.
                 guard self.boot == nil || self.boot?.end == .up else { return }
                 // One on its way down answers the same way.
-                guard !self.stopping else { return }
+                guard !self.stopping, !self.quitting else { return }
                 // A name changed while this was looking: look again with it.
                 guard namesAsOf == self.namesChanged else {
                     self.refreshIdentities()
