@@ -17,6 +17,10 @@ cd "$(dirname "$0")/.."
 echo "▸ hermetic preflight"
 ./scripts/check-hermetic.sh
 
+# The preflight has shown there is an SDK to build with; this takes it.
+source scripts/pick-sdk.sh
+andross_pick_sdk
+
 echo "▸ swift build -c release"
 swift build -c release
 
