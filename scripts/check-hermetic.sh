@@ -39,6 +39,15 @@ else
   bad "swift not found — install Apple Command Line Tools: xcode-select --install"
 fi
 
+# Having `swift` is not having a Swift that builds this app: see pick-sdk.sh.
+echo "▸ SwiftUI builds with this Swift (first time on a Mac: up to a minute)"
+source scripts/pick-sdk.sh
+if command -v swiftc >/dev/null 2>&1 && andross_pick_sdk; then
+  ok "SwiftUI builds${SDKROOT:+ (against ${SDKROOT##*/})}"
+else
+  bad "SwiftUI does not build here — see the lines above"
+fi
+
 echo "▸ Pinned dependency is reproducible"
 if [[ -f Package.resolved ]] && grep -q '"revision"' Package.resolved; then
   rev="$(grep '"revision"' Package.resolved | head -1 | sed -E 's/.*"revision" *: *"([0-9a-f]+)".*/\1/')"

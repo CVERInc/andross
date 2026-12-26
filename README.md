@@ -101,11 +101,14 @@ Prerequisites on a brand-new machine:
 1. **Apple silicon (arm64).** The emulator runs on `Hypervisor.framework` and
    maps onto M-series silicon.
 2. **Command Line Tools** — `xcode-select --install` (provides `swift`). Full
-   Xcode is *not* required.
+   Xcode is *not* required. On macOS 27 the tools' newest SDK cannot build a
+   SwiftUI app without a compiler plugin that only Xcode carries; the scripts
+   notice and build against the older SDK the same tools include. A bare
+   `swift build` does not: run the scripts, or set `SDKROOT` yourself.
 3. **Network, once.** The first build fetches the pinned Signet revision from
    GitHub into `.build/checkouts/`. After that the build is offline-capable.
 
-Verify all three before building:
+Verify them before building:
 
 ```bash
 ./scripts/check-hermetic.sh    # exits non-zero if a prerequisite is missing

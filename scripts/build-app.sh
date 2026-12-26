@@ -11,6 +11,11 @@ cd "$(dirname "$0")/.."
 CONFIG="${1:-release}"
 DEST="${2:-/Applications/andross.app}"
 
+# With the Command Line Tools alone the default SDK may not build SwiftUI.
+echo "▸ choosing an SDK this Swift can build SwiftUI with"
+source scripts/pick-sdk.sh
+andross_pick_sdk
+
 echo "▸ swift build -c $CONFIG --product AndrossApp"
 swift build -c "$CONFIG" --product AndrossApp
 BIN=".build/$CONFIG/AndrossApp"
