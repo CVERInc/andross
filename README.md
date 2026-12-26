@@ -32,11 +32,10 @@ and drives Google's official emulator engine directly through
   photos, both running at once. Android runs one extra profile beside the
   first; any beyond that take turns, and andross brings the right one forward
   when you open one of its apps.
-* **Your choice of base image:**
-  * Google Play image — for apps that need Google Mobile Services.
-  * AOSP image — 100% open source, no Google services; install Play-store apps
-    via the bundled Aurora Store.
-  * Blank AOSP — local `.apk` drag-and-drop only.
+* **Android with Google Play** — the phones andross makes have the Play
+  Store, so apps come from where their makers publish them. An `.apk` dropped
+  on andross is installed too. An Android without Google is not something
+  andross sets up; the code is open for whoever wants one.
 
 ---
 
@@ -63,8 +62,9 @@ launch macOS may warn it is unsigned — right-click → Open.
 * **Android** (dock) — Android's own screen; starts it if it is off.
 * **Profiles** (dock) — add a profile, give any of them the name you know it
   by, or erase one.
-* **Play Store** (dock) — get more apps. A phone without Google opens the store
-  it has instead, or asks for an `.apk` file.
+* **Play Store** (dock) — get more apps. A phone that has no Play Store, made
+  by an earlier andross or by hand, opens the store it has instead, or asks
+  for an `.apk` file.
 * **Settings** (dock) — show the phone's notifications on the Mac, open andross at
   login, and see the
   space phones take. **Advanced** holds the rest: the phones themselves (add,

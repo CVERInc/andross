@@ -260,18 +260,10 @@ extension EmulatorManager {
             || !imageInstalled(tag: tag, apiLevel: apiLevel)
     }
 
-    public func needsDownload(type: SystemType, apiLevel: Int) -> Bool {
-        needsDownload(tag: type.tag, apiLevel: apiLevel)
-    }
-
     /// The version of the `emulator` that is here.
     func installedEmulatorRevision() -> [Int]? {
         (try? String(contentsOfFile: androidHome + "/emulator/source.properties", encoding: .utf8))
             .flatMap(AndrossParse.packageRevision(from:))
-    }
-
-    public func downloadPlan(type: SystemType, apiLevel: Int) async -> AndroidPlanResult {
-        await downloadPlan(tag: type.tag, apiLevel: apiLevel)
     }
 
     /// Ask Google what is missing for this kind of Android, how big it is,

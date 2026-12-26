@@ -264,7 +264,6 @@ final class AppModel: ObservableObject {
     
     // Variables for creating new phones and identities
     @Published var newName = ""
-    @Published var newType = 1 // 1: Play Store, 2: AOSP+Aurora, 3: Blank AOSP
     @Published var newProfile = 1 // 1: Phone Portrait, 2: Phone Landscape, 3: Tablet Portrait, 4: Tablet Landscape
     @Published var newAPILevel = EmulatorManager.defaultAPILevel
     /// How much the new phone may hold, in GiB.
@@ -1580,7 +1579,6 @@ final class AppModel: ObservableObject {
 
     /// What a phone is unless something else is asked for.
     func resetCreateChoices() {
-        newType = EmulatorManager.SystemType.googlePlay.rawValue
         newProfile = EmulatorManager.DeviceProfile.phonePortrait.rawValue
         newAPILevel = EmulatorManager.defaultAPILevel
         newStorageGiB = EmulatorManager.defaultStorageGiB
@@ -1605,13 +1603,11 @@ final class AppModel: ObservableObject {
         // the tools (avdmanager only accepts [a-zA-Z0-9._-]).
         let id = uniqueAVDID(from: displayName)
 
-        let typeVal = newType
         let profileVal = newProfile
         let apiVal = newAPILevel
         let storageVal = newStorageGiB
         let startNeeds = EmulatorManager.firstStartFreeBytes(storageGiB: storageVal)
 
-        let type = EmulatorManager.SystemType(rawValue: typeVal) ?? .googlePlay
         let profile = EmulatorManager.DeviceProfile(rawValue: profileVal) ?? .phonePortrait
 
         // A new phone has to start once, and the emulator wants room for
@@ -1627,14 +1623,14 @@ final class AppModel: ObservableObject {
         }
 
         Task {
-            guard await self.obtainAndroid(tag: type.tag, apiLevel: apiVal, startNeeds: startNeeds,
+            guard await self.obtainAndroid(tag: EmulatorManager.playTag, apiLevel: apiVal, startNeeds: startNeeds,
                                            for: "Creating phone [\(displayName)]…") else { return }
             self.progressMessage = "Creating phone [\(displayName)]…"
             self.progressDetail = ""
             self.progressFraction = nil
             self.isCreating = true
             let ok = await EmulatorManager.shared.createAVD(
-                name: id, displayName: displayName, type: type, profile: profile, apiLevel: apiVal,
+                name: id, displayName: displayName, profile: profile, apiLevel: apiVal,
                 storageGiB: storageVal
             ) { progress, transient in
                 Task { @MainActor in
@@ -1648,7 +1644,7 @@ final class AppModel: ObservableObject {
                 self.newName = ""
                 self.selectedAVD = id
                 await self.loadPhones()
-                if first, type == .googlePlay, self.targetPhone == id { self.openAppSource() }
+                if first, self.targetPhone == id { self.openAppSource() }
             } else {
                 self.presentCreateFailure(displayName: displayName)
             }
@@ -1659,23 +1655,21 @@ final class AppModel: ObservableObject {
     /// are already downloaded and how much room is left. Cheap filesystem
     /// stats, hopped off the main thread.
     func refreshCreatePreflight() {
-        let typeVal = newType
         let apiVal = newAPILevel
         Task.detached(priority: .userInitiated) {
-            let type = EmulatorManager.SystemType(rawValue: typeVal) ?? .googlePlay
             // Without the parts every phone needs, nothing counts as downloaded.
             let manager = EmulatorManager.shared
             let installed = manager.emulatorInstalled && FileManager.default.fileExists(atPath: manager.adbPath)
-                ? manager.installedImageAPILevels(type: type) : []
+                ? manager.installedImageAPILevels() : []
             let free = EmulatorManager.shared.availableDiskBytes()
             await MainActor.run {
                 self.installedImageLevels = installed
                 self.freeDiskBytes = free
             }
             // The size comes from Google's list, when it answers.
-            let choice = "\(type.tag) \(apiVal)"
-            guard manager.needsDownload(type: type, apiLevel: apiVal),
-                  case .plan(let plan) = await manager.downloadPlan(type: type, apiLevel: apiVal) else { return }
+            let choice = "\(EmulatorManager.playTag) \(apiVal)"
+            guard manager.needsDownload(tag: EmulatorManager.playTag, apiLevel: apiVal),
+                  case .plan(let plan) = await manager.downloadPlan(tag: EmulatorManager.playTag, apiLevel: apiVal) else { return }
             await MainActor.run { self.plannedDownload = (choice, plan.totalBytes) }
         }
     }
@@ -2695,11 +2689,6 @@ struct ContentView: View {
                 // handle the rest. Everything tweakable hides in Advanced.
                 DisclosureGroup(isExpanded: $showAdvancedCreate) {
                     VStack(spacing: 12) {
-                        Picker("System", selection: $model.newType) {
-                            Text("Google Play — Play Store built in").tag(1)
-                            Text("Open source — apps via Aurora Store").tag(2)
-                            Text("Blank — install apps yourself").tag(3)
-                        }
                         Picker("Size", selection: $model.newProfile) {
                             Text("Phone (Portrait)").tag(1)
                             Text("Phone (Landscape)").tag(2)
@@ -2757,7 +2746,6 @@ struct ContentView: View {
                 // The first one needs no thought; a second is told apart by name.
                 if model.avds.isEmpty, model.newName.isEmpty { model.newName = "Android" }
             }
-            .onChange(of: model.newType) { _ in model.refreshCreatePreflight() }
             .onChange(of: model.newAPILevel) { _ in model.refreshCreatePreflight() }
         }
         .background(Color.clear)
@@ -2891,8 +2879,8 @@ struct ContentView: View {
 
     /// What Google's list says this choice downloads, if it has answered for it.
     private var createDownloadBytes: Int64? {
-        let type = EmulatorManager.SystemType(rawValue: model.newType) ?? .googlePlay
-        guard let planned = model.plannedDownload, planned.choice == "\(type.tag) \(model.newAPILevel)" else { return nil }
+        guard let planned = model.plannedDownload,
+              planned.choice == "\(EmulatorManager.playTag) \(model.newAPILevel)" else { return nil }
         return planned.bytes
     }
 
