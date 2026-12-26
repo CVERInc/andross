@@ -63,6 +63,13 @@ struct Island<Trailing: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .top)
+        // Heard here, not on the lights: on the phone's screen those exist
+        // only while the bar is open, and a change missed then would stay.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in appInUse = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            appInUse = false
+            overLights = false
+        }
     }
 
     /// Drag the whole window by the island. A real AppKit drag area
@@ -160,12 +167,12 @@ struct Island<Trailing: View>: View {
     /// each does shown only then.
     private var lights: some View {
         HStack(spacing: 9) {
-            Button { model.hideWindow() } label: {
+            Button { overLights = false; model.hideWindow() } label: {
                 light(Color(hex: 0xFF5F57), glyph: "xmark", size: 6.5)
             }
             .buttonStyle(.plain).help("Close — the phone stays on. Quit andross to turn it off.").accessibilityLabel("Close")
 
-            Button { model.mainWindow?.miniaturize(nil) } label: {
+            Button { overLights = false; model.mainWindow?.miniaturize(nil) } label: {
                 light(Color(hex: 0xFEBC2E), glyph: "minus", size: 7.5)
             }
             .buttonStyle(.plain).help("Minimize").accessibilityLabel("Minimize")
@@ -183,8 +190,9 @@ struct Island<Trailing: View>: View {
             }
         }
         .onHover { overLights = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in appInUse = true }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in appInUse = false }
+        // The lights can go away from under the pointer (the bar closing,
+        // the window hidden by the red one) and no "left" is sent then.
+        .onDisappear { overLights = false }
     }
 
     private func light(_ color: Color, glyph: String, size: CGFloat) -> some View {

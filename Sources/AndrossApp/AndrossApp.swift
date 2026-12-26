@@ -168,12 +168,21 @@ struct AndrossApp: App {
                 Button("Tablet (Landscape)") { AppModel.shared.setWindowSize(tablet: true, landscape: true) }
             }
             CommandGroup(replacing: .toolbar) {}
+            // Window: the system's Minimize asks the window's yellow button,
+            // and this window has none of the system's (measured: ⌘M did
+            // nothing). So it does what andross's own yellow light does.
+            // Zoom goes: the window's sizes are in View.
+            CommandGroup(replacing: .windowSize) {
+                Button("Minimize") { AppModel.shared.mainWindow?.miniaturize(nil) }
+                    .keyboardShortcut("m")
+            }
             // Help that opens something: by default the item is there and
             // answers that there is no help.
             CommandGroup(replacing: .help) {
                 Button("andross Help") {
                     if let page = URL(string: "https://github.com/CVERInc/andross#readme") { NSWorkspace.shared.open(page) }
                 }
+                .keyboardShortcut("?")
             }
         }
     }
@@ -301,6 +310,9 @@ final class AppModel: ObservableObject {
     
     // Variables for creating new phones and identities
     @Published var newName = ""
+    /// A name on a page is being edited. Esc then belongs to the edit: it
+    /// drops it, and only the next one leaves the page.
+    @Published var editingName = false
     @Published var newProfile = 1 // 1: Phone Portrait, 2: Phone Landscape, 3: Tablet Portrait, 4: Tablet Landscape
     @Published var newAPILevel = EmulatorManager.defaultAPILevel
     /// How much the new phone may hold, in GiB.
@@ -901,7 +913,18 @@ final class AppModel: ObservableObject {
             let ok = EmulatorManager.shared.removeApp(serial: serial, packageName: app.packageName, userId: app.userId)
             await MainActor.run {
                 self.log(ok ? "Removed \(name)." : "Couldn't remove \(name).")
-                guard ok else { return }
+                guard ok else {
+                    // Said where it was asked for, as for a profile that
+                    // couldn't be added: otherwise the icon just stays. And
+                    // home is read again, to show what is really there.
+                    self.refreshIdentities()
+                    let alert = NSAlert()
+                    alert.messageText = "\(name) couldn't be removed"
+                    alert.informativeText = "Android didn't remove it, so nothing of it was lost."
+                    alert.addButton(withTitle: "OK")
+                    alert.runModal()
+                    return
+                }
                 if self.openedApp == app { self.openedApp = nil }
                 self.refreshIdentities()
             }
@@ -1275,14 +1298,16 @@ final class AppModel: ObservableObject {
     /// The emulator takes this only at start, so a running phone has to restart,
     /// and that is asked first.
     func setPhoneInside(_ inside: Bool) {
-        guard inside != headlessBoot, boot == nil else { return }
+        // A refusal is published too: the switch has already moved under
+        // the pointer, and has to be drawn again where the setting is.
+        guard inside != headlessBoot, boot == nil else { objectWillChange.send(); return }
         if activeSerial != nil {
             let alert = NSAlert()
             alert.messageText = "Restart the phone?"
             alert.informativeText = "\(activeDisplayName) has to restart to \(inside ? "move inside andross" : "open in its own window"). It keeps its apps and data, but shows no notifications until it is back."
             alert.addButton(withTitle: "Restart")
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard alert.runModal() == .alertFirstButtonReturn else { objectWillChange.send(); return }
         }
         toggleHeadedHeadless()
     }
@@ -2518,7 +2543,10 @@ class ConfiguratorNSView: NSView {
         guard let window = self.window else { return }
         // The island's window controls need this exact window — the same reason
         // the chip bar captures it rather than reaching for NSApp.keyWindow,
-        // which is nil here anyway (a borderless window never becomes key).
+        // which cannot be counted on here: AppKit says a borderless window
+        // cannot become key. Measured 2026-12-26 it nevertheless is key when
+        // the app first comes forward, and is not after it was closed and
+        // shown again (finding 39 in docs/SPEC-apps-first.md).
         AppModel.shared.mainWindow = window
         if initial {
             // Borderless: the window contributes zero system-drawn pixels
@@ -2533,6 +2561,11 @@ class ConfiguratorNSView: NSView {
             // AX-driven presses) — dead weight pretending to be chrome.
             // Hand-drawn dots + explicit actions are what actually work.
             window.styleMask = [.borderless, .resizable, .miniaturizable, .closable]
+            // ⌘W closes the window by AppKit's own road, not through the
+            // red light: it has to leave the phone's screen the same way.
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+                MainActor.assumeIsolated { AppModel.shared.windowWillDisappear() }
+            }
             // The app is hard dark-themed (preferredColorScheme(.dark)); pin
             // the window appearance so AppKit-side chrome — the glass
             // material — renders dark too.
@@ -2692,8 +2725,9 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    // Esc leaves a page, as it leaves a sheet.
-                    .keyboardShortcut(.cancelAction)
+                    // Esc leaves a page, as it leaves a sheet; but not while
+                    // a name is being edited, where it drops the edit.
+                    .keyboardShortcut(model.editingName ? nil : .cancelAction)
                     .accessibilityLabel("Home")
                     .help("Back to home screen")
                 }
@@ -3170,6 +3204,7 @@ struct DevicesAppView: View {
                             TextField("Name", text: $draft)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit(commitName)
+                                .onExitCommand { renaming = nil }
                             Button("Done", action: commitName)
                                 .controlSize(.small)
                         } else {
@@ -3263,6 +3298,9 @@ struct DevicesAppView: View {
             }
 
         }
+        // Esc is the edit's while a name is being edited (see editingName).
+        .onChange(of: renaming) { model.editingName = $0 != nil }
+        .onDisappear { model.editingName = false }
     }
 }
 
@@ -3352,6 +3390,9 @@ struct ProfilesAppView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Esc is the edit's while a name is being edited (see editingName).
+        .onChange(of: renaming) { model.editingName = $0 != nil }
+        .onDisappear { model.editingName = false }
     }
 
     /// Profiles live in Android, so there is nothing to list while it is off.
@@ -3406,6 +3447,7 @@ struct ProfilesAppView: View {
                 TextField("Name", text: $draft)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(commit)
+                    .onExitCommand { renaming = nil }
                 Button("Done", action: commit)
                     .controlSize(.small)
             } else {
@@ -3646,6 +3688,9 @@ struct SettingsAppView: View {
                             }
                         }
                         .frame(height: 160)
+                        // The log keeps its bar: the page hides them, but here
+                        // it is the only sign that there is more to read.
+                        .scrollIndicators(.automatic)
                     }
                     SettingsHairline()
                     Button { model.clearLogs() } label: {
