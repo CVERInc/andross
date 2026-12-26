@@ -157,20 +157,6 @@ public final class EmulatorManager: Sendable {
         return nil
     }
 
-    /// Wait for the emulator booted from `avdName` to appear and finish
-    /// booting; returns its serial. Other running emulators are ignored.
-    public func waitForBootedAVD(named avdName: String, timeoutSeconds: Int = 240) -> String? {
-        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
-        while Date() < deadline {
-            if let serial = AuroraSideload.serial(forAVD: avdName, in: runningAVDs()) {
-                let remaining = Int(deadline.timeIntervalSinceNow)
-                return waitForBoot(serial: serial, timeoutSeconds: max(remaining, 10)) ? serial : nil
-            }
-            Thread.sleep(forTimeInterval: 2)
-        }
-        return nil
-    }
-
     /// Run an adb command pinned to a specific device serial.
     @discardableResult
     func adb(_ serial: String, _ args: [String], stdin: String? = nil, timeout: TimeInterval? = nil) -> Shell.Result {
@@ -266,25 +252,11 @@ public final class EmulatorManager: Sendable {
         }
     }
 
-    /// Supported Android system image configurations
-    public enum SystemType: Int, Sendable {
-        case googlePlay = 1
-        case aospWithAurora = 2
-        case aospBlank = 3
-
-        /// Google's name for this kind of Android.
-        public var tag: String {
-            switch self {
-            case .googlePlay: return "google_apis_playstore"
-            case .aospWithAurora, .aospBlank: return "default"
-            }
-        }
-
-        /// Google's package name for it at the given API level.
-        public func sdkImage(apiLevel: Int) -> String {
-            "system-images;android-\(apiLevel);\(tag);arm64-v8a"
-        }
-    }
+    /// Google's name for the Android andross makes phones on: the one with
+    /// the Play Store. A phone on another kind, made by an earlier andross
+    /// or by hand, still starts and still gets its Android fetched: past
+    /// creation everything goes by the phone's own settings.
+    public static let playTag = "google_apis_playstore"
 
     /// Android API levels offered when creating a device. 34 = Android 14
     /// (current default — broadly compatible); 35 = Android 15.
@@ -304,7 +276,6 @@ public final class EmulatorManager: Sendable {
     public func createAVD(
         name: String,
         displayName: String,
-        type: SystemType,
         profile: DeviceProfile,
         apiLevel: Int = EmulatorManager.defaultAPILevel,
         storageGiB: Int = EmulatorManager.defaultStorageGiB,
@@ -318,7 +289,7 @@ public final class EmulatorManager: Sendable {
         }
         onProgress("Setting up the phone…", false)
         let folder = phonesFolder.appendingPathComponent("\(name).avd")
-        let settings = AndrossParse.phoneSettings(displayName: displayName, apiLevel: apiLevel, tag: type.tag,
+        let settings = AndrossParse.phoneSettings(displayName: displayName, apiLevel: apiLevel, tag: Self.playTag,
                                                   width: profile.width, height: profile.height, density: profile.density,
                                                   storageGiB: storageGiB)
         do {
@@ -329,35 +300,6 @@ public final class EmulatorManager: Sendable {
         } catch {
             onProgress("Couldn't create the phone: \(error.localizedDescription)", false)
             return false
-        }
-
-        // Sideload Aurora Store if required
-        if type == .aospWithAurora {
-            onProgress("Downloading Aurora Store…", false)
-            let tmpDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".andross_tmp")
-            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-            let apkURL = AuroraSideload.pendingAPKURL(forAVD: name, in: tmpDir)
-            let partURL = apkURL.appendingPathExtension("part")
-            try? FileManager.default.createDirectory(at: apkURL.deletingLastPathComponent(),
-                                                     withIntermediateDirectories: true)
-            try? FileManager.default.removeItem(at: partURL)
-
-            // Only a download curl reports as successful AND that is really an
-            // APK becomes pending; anything else is discarded so no phone ever
-            // gets offered an error page.
-            let downloaded = Shell.run(AuroraSideload.downloadCommand(to: partURL)).ok
-                && AuroraSideload.looksLikeAPK((try? Data(contentsOf: partURL)) ?? Data())
-            if downloaded {
-                try? FileManager.default.removeItem(at: apkURL)
-                try? FileManager.default.moveItem(at: partURL, to: apkURL)
-            } else {
-                try? FileManager.default.removeItem(at: partURL)
-            }
-            if downloaded, FileManager.default.fileExists(atPath: apkURL.path) {
-                onProgress("Aurora Store is ready. It installs when the phone first starts.", false)
-            } else {
-                onProgress("Aurora Store couldn't be downloaded. The phone is ready without it.", false)
-            }
         }
 
         onProgress("The phone is ready.", false)
@@ -437,22 +379,6 @@ public final class EmulatorManager: Sendable {
         registerSpawned(process)
         observation.pid = process.processIdentifier
 
-        // If an Aurora Store APK is pending for THIS AVD, install it once this
-        // AVD (not whichever emulator happens to boot first) has booted.
-        let tmpDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".andross_tmp")
-        let apkURL = AuroraSideload.pendingAPKURL(forAVD: name, in: tmpDir)
-        if FileManager.default.fileExists(atPath: apkURL.path) {
-            guard AuroraSideload.looksLikeAPK((try? Data(contentsOf: apkURL)) ?? Data()) else {
-                try? FileManager.default.removeItem(at: apkURL)
-                return observation
-            }
-            Task.detached { [self] in
-                guard let serial = waitForBootedAVD(named: name) else { return }
-                if adb(serial, ["install", apkURL.path]).ok {
-                    try? FileManager.default.removeItem(at: apkURL)
-                }
-            }
-        }
         return observation
     }
 
@@ -726,15 +652,11 @@ public final class EmulatorManager: Sendable {
         return max(Self.minBootFreeBytes, Self.firstStartFreeBytes(storageBytes: storage))
     }
 
-    /// API levels whose system image (for the given system type) is already on
-    /// disk, so creating that phone won't trigger a multi-GB download. Reads the
-    /// SDK's `system-images/android-<level>/<tag>/arm64-v8a` layout directly.
-    public func installedImageAPILevels(type: SystemType) -> Set<Int> {
-        let tag: String
-        switch type {
-        case .googlePlay: tag = "google_apis_playstore"
-        case .aospWithAurora, .aospBlank: tag = "default"
-        }
+    /// API levels whose Android is already on disk, so creating that phone
+    /// won't trigger a multi-GB download. Reads the
+    /// `system-images/android-<level>/<tag>/arm64-v8a` layout directly.
+    public func installedImageAPILevels() -> Set<Int> {
+        let tag = Self.playTag
         let base = URL(fileURLWithPath: androidHome).appendingPathComponent("system-images")
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: base.path) else { return [] }
         var levels = Set<Int>()
