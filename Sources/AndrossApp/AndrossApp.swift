@@ -310,9 +310,24 @@ final class AppModel: ObservableObject {
     
     // Variables for creating new phones and identities
     @Published var newName = ""
-    /// A name on a page is being edited. Esc then belongs to the edit: it
-    /// drops it, and only the next one leaves the page.
+    /// A name on a page is being typed or edited. Esc then belongs to it:
+    /// it drops what was typed, and only the next one leaves the page.
     @Published var editingName = false
+    /// Counted up each time Esc drops such a name: the page that holds it
+    /// listens, and clears its own.
+    @Published private(set) var editsDropped = 0
+
+    /// Esc on a page. One place decides, so the key always does something:
+    /// tied to the field instead, it did nothing unless the cursor was in it.
+    func escapePage() {
+        if editingName {
+            editingName = false
+            editsDropped += 1
+            return
+        }
+        guard let page = activeApp, page != .screen else { return }
+        withAnimation(.easeOut(duration: 0.15)) { activeApp = nil }
+    }
     @Published var newProfile = 1 // 1: Phone Portrait, 2: Phone Landscape, 3: Tablet Portrait, 4: Tablet Landscape
     @Published var newAPILevel = EmulatorManager.defaultAPILevel
     /// How much the new phone may hold, in GiB.
@@ -914,15 +929,24 @@ final class AppModel: ObservableObject {
             await MainActor.run {
                 self.log(ok ? "Removed \(name)." : "Couldn't remove \(name).")
                 guard ok else {
+                    // Not in the middle of a quit, where "no" is only the
+                    // phone going down.
+                    guard !self.quitting else { return }
                     // Said where it was asked for, as for a profile that
-                    // couldn't be added: otherwise the icon just stays. And
-                    // home is read again, to show what is really there.
+                    // couldn't be added: otherwise the icon just stays. Only
+                    // what is known is said: no answer is not "still there".
+                    // Home is read again behind the alert, which is why it
+                    // is not opened from inside this job.
                     self.refreshIdentities()
-                    let alert = NSAlert()
-                    alert.messageText = "\(name) couldn't be removed"
-                    alert.informativeText = "Android didn't remove it, so nothing of it was lost."
-                    alert.addButton(withTitle: "OK")
-                    alert.runModal()
+                    Task { @MainActor in
+                        await self.askOutsideJobs {
+                            let alert = NSAlert()
+                            alert.messageText = "Android didn't confirm removing \(name)"
+                            alert.informativeText = "Home shows what is still there."
+                            alert.addButton(withTitle: "OK")
+                            alert.runModal()
+                        }
+                    }
                     return
                 }
                 if self.openedApp == app { self.openedApp = nil }
@@ -2561,11 +2585,6 @@ class ConfiguratorNSView: NSView {
             // AX-driven presses) — dead weight pretending to be chrome.
             // Hand-drawn dots + explicit actions are what actually work.
             window.styleMask = [.borderless, .resizable, .miniaturizable, .closable]
-            // ⌘W closes the window by AppKit's own road, not through the
-            // red light: it has to leave the phone's screen the same way.
-            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
-                MainActor.assumeIsolated { AppModel.shared.windowWillDisappear() }
-            }
             // The app is hard dark-themed (preferredColorScheme(.dark)); pin
             // the window appearance so AppKit-side chrome — the glass
             // material — renders dark too.
@@ -2725,9 +2744,16 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    // Esc leaves a page, as it leaves a sheet; but not while
-                    // a name is being edited, where it drops the edit.
-                    .keyboardShortcut(model.editingName ? nil : .cancelAction)
+                    // Esc leaves a page, as it leaves a sheet (see
+                    // escapePage). A button of its own, never seen: a click
+                    // on the pill always leaves.
+                    .background {
+                        Button("") { model.escapePage() }
+                            .keyboardShortcut(.cancelAction)
+                            .opacity(0)
+                            .frame(width: 0, height: 0)
+                            .accessibilityHidden(true)
+                    }
                     .accessibilityLabel("Home")
                     .help("Back to home screen")
                 }
@@ -3204,7 +3230,6 @@ struct DevicesAppView: View {
                             TextField("Name", text: $draft)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit(commitName)
-                                .onExitCommand { renaming = nil }
                             Button("Done", action: commitName)
                                 .controlSize(.small)
                         } else {
@@ -3298,8 +3323,13 @@ struct DevicesAppView: View {
             }
 
         }
-        // Esc is the edit's while a name is being edited (see editingName).
+        // Esc is the edit's while a name is being edited (see escapePage).
         .onChange(of: renaming) { model.editingName = $0 != nil }
+        .onChange(of: model.editsDropped) { _ in renaming = nil }
+        // The phone being renamed can go while its name is open.
+        .onChange(of: model.avds) { names in
+            if let name = renaming, !names.contains(name) { renaming = nil }
+        }
         .onDisappear { model.editingName = false }
     }
 }
@@ -3390,8 +3420,20 @@ struct ProfilesAppView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Esc is the edit's while a name is being edited (see editingName).
-        .onChange(of: renaming) { model.editingName = $0 != nil }
+        // Esc is the name's while one is being typed or edited (see
+        // escapePage). The values come in as arguments: read from the view
+        // inside these, they would be the ones from before the change.
+        .onChange(of: renaming) { model.editingName = $0 != nil || !newName.isEmpty }
+        .onChange(of: newName) { model.editingName = renaming != nil || !$0.isEmpty }
+        .onChange(of: model.editsDropped) { _ in
+            renaming = nil
+            newName = ""
+        }
+        // The profile being renamed can go while its name is open, and
+        // all of them do when Android is turned off.
+        .onChange(of: model.identities.map(\.userId)) { ids in
+            if let id = renaming, !ids.contains(id) { renaming = nil }
+        }
         .onDisappear { model.editingName = false }
     }
 
@@ -3447,7 +3489,6 @@ struct ProfilesAppView: View {
                 TextField("Name", text: $draft)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(commit)
-                    .onExitCommand { renaming = nil }
                 Button("Done", action: commit)
                     .controlSize(.small)
             } else {

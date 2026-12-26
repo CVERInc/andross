@@ -70,6 +70,12 @@ struct Island<Trailing: View>: View {
             appInUse = false
             overLights = false
         }
+        // The window put away from the keyboard, with the pointer resting
+        // on the lights: no "left" is sent for that either.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard let window = note.object as? NSWindow, window === model.mainWindow else { return }
+            if !window.occlusionState.contains(.visible) { overLights = false }
+        }
     }
 
     /// Drag the whole window by the island. A real AppKit drag area
@@ -161,7 +167,8 @@ struct Island<Trailing: View>: View {
     /// Window lights — hand-drawn because real standardWindowButton widgets
     /// render as dead black dots outside their titlebar slot (see
     /// configureWindow), and each must reach *this* window, never NSApp.keyWindow
-    /// (nil for a borderless window — the old yellow-light bug).
+    /// (not to be counted on for a borderless window — the old yellow-light
+    /// bug; what was measured of it is finding 39 in docs/SPEC-apps-first.md).
     /// Drawn to behave as the system's do: grey while andross is not the
     /// app in use, in colour again with the pointer over them, and what
     /// each does shown only then.
