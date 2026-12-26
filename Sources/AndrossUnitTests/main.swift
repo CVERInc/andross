@@ -766,6 +766,24 @@ do {
     p1.waitUntilExit(); p2.waitUntilExit()
     expectEqual(ProcessRegistry.pruned([p1, p2]).count, 0,
                 "ProcessRegistry.pruned is empty after terminate+reap")
+
+    // One that does not act on being asked is ended all the same, and one
+    // that goes when asked is not waited for.
+    let stuck = Process()
+    stuck.executableURL = URL(fileURLWithPath: "/bin/sh")
+    stuck.arguments = ["-c", "trap '' TERM; while :; do sleep 1; done"]
+    try? stuck.run()
+    Thread.sleep(forTimeInterval: 0.3)
+    let began = Date()
+    ProcessRegistry.terminateRunning([stuck], grace: 0.5)
+    stuck.waitUntilExit()
+    expect(stuck.terminationReason == .uncaughtSignal && stuck.terminationStatus == SIGKILL,
+           "terminateRunning ends a process that ignores the request")
+    expect(Date().timeIntervalSince(began) < 3, "and does so after the grace it was given")
+    let willing = sleeper("30")
+    let asked = Date()
+    ProcessRegistry.terminateRunning([willing], grace: 3)
+    expect(Date().timeIntervalSince(asked) < 1.5, "terminateRunning does not wait for one that goes when asked")
 }
 
 // MARK: scrcpy video protocol parsing
