@@ -24,6 +24,16 @@ extension View {
     }
 }
 
+extension View {
+    /// What a group of rows sits on, as on an iPhone: flat, a shade lighter
+    /// than what is behind it, with no edge drawn.
+    func groupedPanel() -> some View {
+        self
+            .background(Color.white.opacity(0.07))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
 /// Receives .apk files opened from Finder (double-click / drag onto the
 /// app icon) — the thin Android just runs whatever you hand it.
 final class AndrossAppDelegate: NSObject, NSApplicationDelegate {
@@ -147,6 +157,32 @@ struct AndrossApp: App {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { AppModel.shared.openSettings() }
                     .keyboardShortcut(",")
+            }
+            // View: the window's sizes, where a Mac keeps them. What SwiftUI
+            // puts there by itself, a sidebar and a toolbar to show or
+            // hide, andross does not have.
+            CommandGroup(replacing: .sidebar) {
+                Button("Phone (Portrait)") { AppModel.shared.setWindowSize(tablet: false, landscape: false) }
+                Button("Phone (Landscape)") { AppModel.shared.setWindowSize(tablet: false, landscape: true) }
+                Button("Tablet (Portrait)") { AppModel.shared.setWindowSize(tablet: true, landscape: false) }
+                Button("Tablet (Landscape)") { AppModel.shared.setWindowSize(tablet: true, landscape: true) }
+            }
+            CommandGroup(replacing: .toolbar) {}
+            // Window: the system's Minimize asks the window's yellow button,
+            // and this window has none of the system's (measured: ⌘M did
+            // nothing). So it does what andross's own yellow light does.
+            // Zoom goes: the window's sizes are in View.
+            CommandGroup(replacing: .windowSize) {
+                Button("Minimize") { AppModel.shared.mainWindow?.miniaturize(nil) }
+                    .keyboardShortcut("m")
+            }
+            // Help that opens something: by default the item is there and
+            // answers that there is no help.
+            CommandGroup(replacing: .help) {
+                Button("andross Help") {
+                    if let page = URL(string: "https://github.com/CVERInc/andross#readme") { NSWorkspace.shared.open(page) }
+                }
+                .keyboardShortcut("?")
             }
         }
     }
@@ -274,6 +310,27 @@ final class AppModel: ObservableObject {
     
     // Variables for creating new phones and identities
     @Published var newName = ""
+    /// A name on a page is being typed or edited. Esc then belongs to it:
+    /// it drops what was typed, and only the next one leaves the page.
+    @Published var editingName = false
+    /// Counted up each time Esc drops such a name: the page that holds it
+    /// listens, and clears its own.
+    @Published private(set) var editsDropped = 0
+
+    /// Esc on a page. One place decides, so the key always does something:
+    /// tied to the field instead, it did nothing unless the cursor was in it.
+    func escapePage() {
+        // A key held down is one Esc, not "drop the name, then leave".
+        // (Asked only of a key event: of any other, the question raises.)
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        if editingName {
+            editingName = false
+            editsDropped += 1
+            return
+        }
+        guard let page = activeApp, page != .screen else { return }
+        withAnimation(.easeOut(duration: 0.15)) { activeApp = nil }
+    }
     @Published var newProfile = 1 // 1: Phone Portrait, 2: Phone Landscape, 3: Tablet Portrait, 4: Tablet Landscape
     @Published var newAPILevel = EmulatorManager.defaultAPILevel
     /// How much the new phone may hold, in GiB.
@@ -394,6 +451,18 @@ final class AppModel: ObservableObject {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         windowDidReturn()
+    }
+
+    /// One of the four sizes, from the green light or the View menu. The
+    /// window changes shape: the one movement here large enough to be left
+    /// out for somebody who has asked for less of it.
+    func setWindowSize(tablet: Bool, landscape: Bool) {
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(still ? nil : .spring(response: 0.35, dampingFraction: 0.8)) {
+            isTablet = tablet
+            isLandscape = landscape
+            refreshStorageStats()
+        }
     }
 
     /// From the menu or ⌘,: the window comes forward on Settings, whatever
@@ -838,6 +907,61 @@ final class AppModel: ObservableObject {
         refreshIdentities()
     }
 
+    /// Take one profile's copy of an app off the phone. Android erases what
+    /// the app kept along with it, and nothing of that goes to the Trash,
+    /// so it is asked for twice and said exactly.
+    func removeApp(_ app: HomeApp) {
+        guard let serial = activeSerial, boot == nil, !stopping else { return }
+        let name = AppCatalog.displayName(for: app.packageName)
+        let elsewhere = homeApps
+            .filter { $0.packageName == app.packageName && $0.userId != app.userId }
+            .compactMap(\.profileName)
+        let alert = NSAlert()
+        alert.messageText = app.profileName.map { "Remove \(name) from “\($0)”?" } ?? "Remove \(name)?"
+        alert.informativeText = "The app will be removed, with its login and everything it keeps on this phone."
+            + (elsewhere.isEmpty ? "" : " Its copy in \(elsewhere.formatted(.list(type: .and))) stays.")
+            + " This can't be undone."
+        alert.alertStyle = .critical
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+
+        log("Removing \(name)…")
+        Task.detached(priority: .userInitiated) {
+            let ok = EmulatorManager.shared.removeApp(serial: serial, packageName: app.packageName, userId: app.userId)
+            await MainActor.run {
+                self.log(ok ? "Removed \(name)." : "Couldn't remove \(name).")
+                guard ok else {
+                    // Not in the middle of a quit, where "no" is only the
+                    // phone going down.
+                    guard !self.quitting else { return }
+                    // Said where it was asked for, as for a profile that
+                    // couldn't be added: otherwise the icon just stays. Only
+                    // what is known is said: no answer is not "still there".
+                    // Home is read again behind the alert, which is why it
+                    // is not opened from inside this job.
+                    self.refreshIdentities()
+                    Task { @MainActor in
+                        await self.askOutsideJobs {
+                            guard !self.quitting else { return }
+                            let alert = NSAlert()
+                            alert.messageText = "Android didn't confirm removing \(name)"
+                            // With Android off, home shows what it remembers.
+                            alert.informativeText = self.activeSerial != nil
+                                ? "Home shows what is still there."
+                                : "Home shows what is still there once Android is on again."
+                            alert.addButton(withTitle: "OK")
+                            alert.runModal()
+                        }
+                    }
+                    return
+                }
+                if self.openedApp == app { self.openedApp = nil }
+                self.refreshIdentities()
+            }
+        }
+    }
+
     func deleteIdentity(id: Int) {
         guard id != 0 else { return } // Android keeps its first profile
         guard let serial = activeSerial else { return }
@@ -1205,14 +1329,16 @@ final class AppModel: ObservableObject {
     /// The emulator takes this only at start, so a running phone has to restart,
     /// and that is asked first.
     func setPhoneInside(_ inside: Bool) {
-        guard inside != headlessBoot, boot == nil else { return }
+        // A refusal is published too: the switch has already moved under
+        // the pointer, and has to be drawn again where the setting is.
+        guard inside != headlessBoot, boot == nil else { objectWillChange.send(); return }
         if activeSerial != nil {
             let alert = NSAlert()
             alert.messageText = "Restart the phone?"
             alert.informativeText = "\(activeDisplayName) has to restart to \(inside ? "move inside andross" : "open in its own window"). It keeps its apps and data, but shows no notifications until it is back."
             alert.addButton(withTitle: "Restart")
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard alert.runModal() == .alertFirstButtonReturn else { objectWillChange.send(); return }
         }
         toggleHeadedHeadless()
     }
@@ -2071,11 +2197,7 @@ struct SizeMenu: View {
 
     private func sizeMenuButton(title: String, isTablet: Bool, isLandscape: Bool) -> some View {
         Button {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                model.isTablet = isTablet
-                model.isLandscape = isLandscape
-                model.refreshStorageStats()
-            }
+            model.setWindowSize(tablet: isTablet, landscape: isLandscape)
             model.sizeMenuVisible = false
         } label: {
             HStack {
@@ -2452,7 +2574,10 @@ class ConfiguratorNSView: NSView {
         guard let window = self.window else { return }
         // The island's window controls need this exact window — the same reason
         // the chip bar captures it rather than reaching for NSApp.keyWindow,
-        // which is nil here anyway (a borderless window never becomes key).
+        // which cannot be counted on here: AppKit says a borderless window
+        // cannot become key. Measured 2026-12-26 it nevertheless is key when
+        // the app first comes forward, and is not after it was closed and
+        // shown again (finding 39 in docs/SPEC-apps-first.md).
         AppModel.shared.mainWindow = window
         if initial {
             // Borderless: the window contributes zero system-drawn pixels
@@ -2519,6 +2644,9 @@ struct ContentView: View {
                                     .padding(.horizontal, 24)
                                     .padding(.vertical, 16)
                             }
+                            // No bar, as on home: one that takes up room
+                            // leaves the page off centre.
+                            .scrollIndicators(.never)
                             .background(Color.clear)
                         }
                     } else {
@@ -2623,6 +2751,16 @@ struct ContentView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // Esc leaves a page, as it leaves a sheet (see
+                    // escapePage). A button of its own, never seen: a click
+                    // on the pill always leaves.
+                    .background {
+                        Button("") { model.escapePage() }
+                            .keyboardShortcut(.cancelAction)
+                            .opacity(0)
+                            .frame(width: 0, height: 0)
+                            .accessibilityHidden(true)
+                    }
                     .accessibilityLabel("Home")
                     .help("Back to home screen")
                 }
@@ -2753,6 +2891,7 @@ struct ContentView: View {
                         model.resetCreateChoices()
                     }
                     .buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction)
 
                     Button("Create") {
                         showCreateSheet = false
@@ -2761,6 +2900,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.androidGreen)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(model.newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -3026,6 +3166,14 @@ struct ContentView: View {
             .frame(maxHeight: .infinity, alignment: .top)
         }
         .buttonStyle(.plain)
+        // What a Mac expects under a right click.
+        .contextMenu {
+            Button("Open", action: action)
+            Divider()
+            // Android does the removing, so it has to be on.
+            Button("Remove…", role: .destructive) { model.removeApp(app) }
+                .disabled(model.activeSerial == nil || model.boot != nil || model.stopping)
+        }
         .help(app.profileName.map { "\(name) · \($0)" } ?? name)
         .accessibilityLabel(app.profileName.map { "\(name), \($0)" } ?? name)
     }
@@ -3175,12 +3323,21 @@ struct DevicesAppView: View {
                             }
                         }
                     }
-                    .padding(10)
-                    .liquidGlassBackground(cornerRadius: 8, customBorderColor: isRunning ? Color.androidGreen.opacity(0.4) : Color.white.opacity(0.1))
+                    .padding(.horizontal, SettingsMetrics.inset)
+                    .padding(.vertical, 10)
+                    .groupedPanel()
                 }
             }
 
         }
+        // Esc is the edit's while a name is being edited (see escapePage).
+        .onChange(of: renaming) { model.editingName = $0 != nil }
+        .onChange(of: model.editsDropped) { _ in renaming = nil }
+        // The phone being renamed can go while its name is open.
+        .onChange(of: model.avds) { names in
+            if let name = renaming, !names.contains(name) { renaming = nil }
+        }
+        .onDisappear { model.editingName = false }
     }
 }
 
@@ -3270,6 +3427,22 @@ struct ProfilesAppView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Esc is the name's while one is being typed or edited (see
+        // escapePage). One answer is watched, and only its new value used:
+        // read from the view inside the closure, the names would be the ones
+        // from before the change, and two closures set each other back.
+        // With Android off there is no field, so no name to drop.
+        .onChange(of: model.activeSerial != nil && (renaming != nil || !newName.isEmpty)) { model.editingName = $0 }
+        .onChange(of: model.editsDropped) { _ in
+            renaming = nil
+            newName = ""
+        }
+        // The profile being renamed can go while its name is open, and
+        // all of them do when Android is turned off.
+        .onChange(of: model.identities.map(\.userId)) { ids in
+            if let id = renaming, !ids.contains(id) { renaming = nil }
+        }
+        .onDisappear { model.editingName = false }
     }
 
     /// Profiles live in Android, so there is nothing to list while it is off.
@@ -3363,31 +3536,80 @@ struct ProfilesAppView: View {
                 }
             }
         }
-        .padding(10)
-        .liquidGlassBackground(cornerRadius: 8)
+        .padding(.horizontal, SettingsMetrics.inset)
+        .padding(.vertical, 10)
+        .groupedPanel()
     }
 }
 
-/// The shared "roomy and readable" shell for the split system surfaces — a
-/// section title over a generous glass card. One place to keep Storage,
-/// System, and Settings reading the same spacious way, instead of the old
-/// cramped Settings lump of tiny type.
-struct SettingsCard<Content: View>: View {
-    let title: String
+enum SettingsMetrics {
+    /// From a panel's edge to what is written on it.
+    static let inset: CGFloat = 14
+}
+
+/// Rows grouped the way an iPhone's Settings groups them: a small heading
+/// above, the rows on one panel with a hairline between them, a note below.
+/// One place to keep every page of settings reading the same way.
+struct SettingsGroup<Content: View>: View {
+    var title: String? = nil
+    /// Said above the rows: what has to be read before choosing among them.
+    var lead: String? = nil
+    var note: String? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(.white)
-            VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 7) {
+            if let title {
+                Text(title)
+                    .font(.caption)
+                    .textCase(.uppercase)
+                    .foregroundStyle(Color.slateTextDim)
+                    .padding(.horizontal, SettingsMetrics.inset)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            if let lead {
+                Text(lead)
+                    .font(.caption)
+                    .foregroundStyle(Color.slateTextDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SettingsMetrics.inset)
+            }
+            VStack(alignment: .leading, spacing: 0) {
                 content()
             }
-            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .liquidGlassBackground(cornerRadius: 14, customBorderColor: Color.white.opacity(0.1))
+            .groupedPanel()
+            if let note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(Color.slateTextDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SettingsMetrics.inset)
+            }
         }
+    }
+}
+
+/// One row of a group.
+struct SettingsRow<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .padding(.horizontal, SettingsMetrics.inset)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The line between two rows: it starts where the writing does.
+struct SettingsHairline: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.1))
+            .frame(height: 0.5)
+            .padding(.leading, SettingsMetrics.inset)
     }
 }
 
@@ -3402,135 +3624,161 @@ struct SettingsAppView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsCard(title: "Notifications") {
-                prefToggle("Show Android notifications on this Mac",
-                           "For the apps on your home screen, while the phone is on.",
-                           $model.macNotifications)
-                prefToggle("Start Android when andross opens",
-                           "So notifications arrive without opening an app first.",
-                           $model.startsAndroidOnOpen)
-                prefToggle("Open andross at login",
-                           model.loginNeedsApproval
-                               ? "Switched off in System Settings → General → Login Items. Allow andross there."
-                               : "With the one above, Android is on whenever this Mac is.",
-                           Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
+        VStack(alignment: .leading, spacing: 26) {
+            SettingsGroup(title: "Notifications") {
+                switchRow("Android notifications on this Mac",
+                          "For the apps on your home screen, while the phone is on.",
+                          $model.macNotifications)
+                SettingsHairline()
+                switchRow("Start Android when andross opens",
+                          "So notifications arrive without opening an app first.",
+                          $model.startsAndroidOnOpen)
+                SettingsHairline()
+                switchRow("Open andross at login",
+                          model.loginNeedsApproval
+                              ? "Switched off in System Settings → General → Login Items. Allow andross there."
+                              : "With the one above, Android is on whenever this Mac is.",
+                          Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
             }
 
-            SettingsCard(title: "Storage") {
-                storageRow("Phones", model.hostAvdSize)
+            SettingsGroup(title: "Storage") {
+                valueRow("Phones", model.hostAvdSize)
+                SettingsHairline()
                 foldRow("Details", isOpen: $showStorageDetails)
                 if showStorageDetails {
                     ForEach(model.appStorageStats, id: \.packageName) { app in
-                        storageRow(AppCatalog.displayName(for: app.packageName),
-                                   humanBytes(app.totalKnownSize), accent: true)
+                        SettingsHairline()
+                        valueRow(AppCatalog.displayName(for: app.packageName),
+                                 humanBytes(app.totalKnownSize), accent: true)
                             .help(app.packageName)
                     }
-                    storageRow("andross app", model.hostAppSize)
-                    storageRow("Temporary files", model.hostTempSize)
+                    SettingsHairline()
+                    valueRow("andross app", model.hostAppSize)
+                    SettingsHairline()
+                    valueRow("Temporary files", model.hostTempSize)
                 }
             }
             .onAppear { model.refreshStorageStats() }
 
-            foldRow("Advanced", isOpen: $showAdvanced)
-                .padding(.horizontal, 4)
+            SettingsGroup {
+                foldRow("Advanced", isOpen: $showAdvanced)
+            }
             if showAdvanced { advanced }
 
-            HStack {
-                Text("andross").font(.callout).foregroundStyle(Color.white.opacity(0.7))
-                Spacer()
-                Text("Version \(appVersion)").font(.callout).foregroundStyle(Color.slateTextDim)
+            SettingsGroup {
+                valueRow("Version", appVersion)
             }
-            .padding(.horizontal, 4)
         }
     }
 
     @ViewBuilder private var advanced: some View {
-            SettingsCard(title: "Phones") {
-                Text("Android lives in a phone that andross keeps. One is enough for most people; another gives a clean start.")
-                    .font(.footnote).foregroundStyle(Color.slateTextDim)
-                    .fixedSize(horizontal: false, vertical: true)
+            SettingsGroup(title: "Phones",
+                          note: "Android lives in a phone that andross keeps. One is enough for most people; another gives a clean start.") {
                 Button {
                     withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .devices }
                 } label: {
-                    HStack {
-                        Text(model.avds.count == 1 ? "1 phone" : "\(model.avds.count) phones")
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.bold())
+                    SettingsRow {
+                        HStack {
+                            Text(model.avds.count == 1 ? "1 phone" : "\(model.avds.count) phones")
+                                .foregroundStyle(Color.white.opacity(0.9))
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.bold())
+                                .foregroundStyle(Color.slateTextDim)
+                        }
+                        .font(.callout)
                     }
-                    .font(.callout)
-                    .foregroundStyle(Color.white.opacity(0.9))
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
 
-            SettingsCard(title: "Window") {
-                prefToggle("Keep the phone inside this window",
-                           "Turn off to give the phone a window of its own.",
-                           Binding(get: { model.headlessBoot }, set: { model.setPhoneInside($0) }))
-                Divider().background(Color.white.opacity(0.08))
-                prefToggle("Remember window position",
-                           "Reopen where you last left the window on screen.",
-                           $model.rememberWindowPosition)
+            SettingsGroup(title: "Window") {
+                switchRow("Keep the phone inside this window",
+                          "Turn off to give the phone a window of its own.",
+                          Binding(get: { model.headlessBoot }, set: { model.setPhoneInside($0) }))
+                SettingsHairline()
+                switchRow("Remember window position",
+                          "Reopen where you last left the window on screen.",
+                          $model.rememberWindowPosition)
             }
 
-            SettingsCard(title: "Android versions") {
+            SettingsGroup(title: "Android versions",
+                          note: model.systemImages.isEmpty
+                              ? "Creating a phone downloads the version it needs."
+                              : "Each version takes a few GB. Remove any you're not using — creating a phone downloads it again.") {
                 if model.systemImages.isEmpty {
-                    Text("None downloaded yet. Creating a phone downloads the version it needs.")
-                        .font(.footnote).foregroundStyle(Color.slateTextDim)
+                    SettingsRow {
+                        Text("None downloaded yet.").font(.callout).foregroundStyle(Color.slateTextDim)
+                    }
                 } else {
-                    Text("Each version takes a few GB. Remove any you're not using — creating a phone downloads it again.")
-                        .font(.footnote).foregroundStyle(Color.slateTextDim)
-                    ForEach(model.systemImages) { image in
-                        Divider().background(Color.white.opacity(0.08))
-                        imageRow(image)
+                    ForEach(Array(model.systemImages.enumerated()), id: \.element.id) { index, image in
+                        if index > 0 { SettingsHairline() }
+                        SettingsRow { imageRow(image) }
                     }
                 }
             }
             .onAppear { model.refreshSystemImages() }
 
-            SettingsCard(title: "Activity") {
+            SettingsGroup(title: "Activity") {
                 if model.logs.isEmpty {
-                    Text("Nothing here yet — phone and app actions show up as they happen.")
-                        .font(.callout).foregroundStyle(Color.slateTextDim)
+                    SettingsRow {
+                        Text("Nothing here yet — phone and app actions show up as they happen.")
+                            .font(.callout).foregroundStyle(Color.slateTextDim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(model.logs.enumerated()), id: \.offset) { _, line in
-                                Text(line).font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(Color.white.opacity(0.85))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsRow {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(model.logs.enumerated()), id: \.offset) { _, line in
+                                    Text(line).font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(Color.white.opacity(0.85))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
+                        .frame(height: 160)
+                        // The log keeps its bar: the page hides them, but here
+                        // it is the only sign that there is more to read.
+                        .scrollIndicators(.automatic)
                     }
-                    .frame(height: 160)
-                    Button("Clear") { model.clearLogs() }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(Color.slateTextDim)
+                    SettingsHairline()
+                    Button { model.clearLogs() } label: {
+                        SettingsRow { Text("Clear").font(.callout).foregroundStyle(Color.androidGreen) }
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
-            SettingsCard(title: "Uninstall andross") {
-                Text("Choose what to remove from this Mac. Phones go to the Trash; the rest can be downloaded again.")
-                    .font(.footnote).foregroundStyle(Color.slateTextDim)
-
-                VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Move all phones to the Trash, with their apps and logins", isOn: $model.uninstallDeleteAVDs)
-                    if EmulatorManager.shared.androidIsOwn {
-                        Toggle("Remove Android. Phones you keep download it again when started.", isOn: $model.uninstallSdk)
-                    } else {
-                        // A folder other Android tools keep theirs in too:
-                        // there is no telling what in it is whose.
-                        Text("Android stays: it is in a folder other tools use too (\(EmulatorManager.shared.androidHome)).")
-                            .font(.footnote).foregroundStyle(Color.slateTextDim)
+            SettingsGroup(title: "Uninstall andross",
+                          lead: "Choose what to remove from this Mac. Phones go to the Trash; the rest can be downloaded again.") {
+                // Boxes, not switches: nothing here happens until the button
+                // below is pressed, and a switch says "now".
+                Group {
+                    SettingsRow {
+                        Toggle("Move all phones to the Trash, with their apps and logins", isOn: $model.uninstallDeleteAVDs)
                     }
-                    Toggle("Delete temporary files", isOn: $model.uninstallTemp)
+                    SettingsHairline()
+                    SettingsRow {
+                        if EmulatorManager.shared.androidIsOwn {
+                            Toggle("Remove Android. Phones you keep download it again when started.", isOn: $model.uninstallSdk)
+                        } else {
+                            // A folder other Android tools keep theirs in too:
+                            // there is no telling what in it is whose.
+                            Text("Android stays: it is in a folder other tools use too (\(EmulatorManager.shared.androidHome)).")
+                                .font(.footnote).foregroundStyle(Color.slateTextDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    SettingsHairline()
+                    SettingsRow {
+                        Toggle("Delete temporary files", isOn: $model.uninstallTemp)
+                    }
                 }
                 .font(.callout)
                 .foregroundStyle(Color.white.opacity(0.9))
                 .toggleStyle(.checkbox)
-                .padding(.vertical, 4)
 
+                SettingsHairline()
                 Button(role: .destructive) {
                     let alert = NSAlert()
                     alert.messageText = "Uninstall andross?"
@@ -3545,42 +3793,48 @@ struct SettingsAppView: View {
                         model.runCleanUninstall()
                     }
                 } label: {
-                    HStack { Spacer()
-                        Label("Uninstall and Clean Up…", systemImage: "trash.fill").font(.callout).bold()
-                        Spacer() }
-                        .padding(.vertical, 4)
+                    SettingsRow {
+                        Text("Uninstall and Clean Up…")
+                            .font(.callout)
+                            .foregroundStyle(Color.slateRed)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.slateRed)
+                .buttonStyle(.plain)
             }
     }
 
+    /// A row that opens what is under it, where it stands.
     private func foldRow(_ title: String, isOpen: Binding<Bool>) -> some View {
         Button {
             withAnimation(.easeOut(duration: 0.18)) { isOpen.wrappedValue.toggle() }
         } label: {
-            HStack {
-                Text(title)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.bold())
-                    .rotationEffect(.degrees(isOpen.wrappedValue ? 90 : 0))
+            SettingsRow {
+                HStack {
+                    Text(title).foregroundStyle(Color.white.opacity(0.9))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.slateTextDim)
+                        .rotationEffect(.degrees(isOpen.wrappedValue ? 90 : 0))
+                }
+                .font(.callout)
             }
-            .font(.callout)
-            .foregroundStyle(Color.slateTextDim)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityValue(isOpen.wrappedValue ? "Expanded" : "Collapsed")
     }
 
-    private func storageRow(_ name: String, _ value: String, accent: Bool = false) -> some View {
-        HStack {
-            Text(name).foregroundStyle(accent ? Color.androidGreen : Color.white.opacity(0.9))
-            Spacer()
-            Text(value.isEmpty ? "…" : value).foregroundStyle(.white)
+    /// A name on the left and what it comes to on the right.
+    private func valueRow(_ name: String, _ value: String, accent: Bool = false) -> some View {
+        SettingsRow {
+            HStack {
+                Text(name).foregroundStyle(accent ? Color.androidGreen : Color.white.opacity(0.9))
+                Spacer()
+                Text(value.isEmpty ? "…" : value).foregroundStyle(Color.slateTextDim)
+            }
+            .font(.callout)
         }
-        .font(.callout)
     }
 
     @ViewBuilder
@@ -3617,11 +3871,21 @@ struct SettingsAppView: View {
         .font(.callout)
     }
 
-    private func prefToggle(_ title: String, _ detail: String, _ isOn: Binding<Bool>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle(title, isOn: isOn)
-                .font(.callout).foregroundStyle(.white).toggleStyle(.checkbox)
-            Text(detail).font(.footnote).foregroundStyle(Color.slateTextDim)
+    /// A setting that is on or off, and takes effect as it is switched: its
+    /// name and a line about it on the left, the switch on the right.
+    private func switchRow(_ title: String, _ detail: String, _ isOn: Binding<Bool>) -> some View {
+        SettingsRow {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.callout).foregroundStyle(.white)
+                    Text(detail).font(.caption).foregroundStyle(Color.slateTextDim)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Toggle(title, isOn: isOn)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
         }
     }
 }

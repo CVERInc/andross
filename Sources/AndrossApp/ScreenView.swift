@@ -109,6 +109,10 @@ private struct ScreenInteraction: NSViewRepresentable {
         // never typed anything. Keys are picked up by a local event monitor in
         // ScreenAppView instead (the app is frontmost, so the events do arrive;
         // they simply have no key window to be routed to).
+        // "Never key" is what was believed then. Measured 2026-12-26 it is not
+        // that simple (finding 39 in docs/SPEC-apps-first.md): AppKit reports
+        // this window as key when the app first comes forward. The monitor
+        // works either way, which is the reason to keep it.
     }
 
     func makeNSView(context: Context) -> InteractionView {
@@ -275,7 +279,8 @@ struct ScreenAppView: View {
     /// (andross is the frontmost app when you're typing at it); they just have
     /// nowhere to be routed. A local monitor reads them off the app's event
     /// stream before that routing, and returning nil swallows them so the phone
-    /// is the only thing that hears the keystroke.
+    /// is the only thing that hears the keystroke. (For "refuses to make it
+    /// key", see the note in InteractionView: measured since, and less simple.)
     private func startKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
