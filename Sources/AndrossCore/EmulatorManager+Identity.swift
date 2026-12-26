@@ -183,6 +183,14 @@ extension EmulatorManager {
         return false
     }
 
+    /// Remove one profile's copy of an app, with what it kept. Other
+    /// profiles keep theirs. Android answers "Success" in words; adb's own
+    /// status does not tell.
+    public func removeApp(serial: String, packageName: String, userId: Int) -> Bool {
+        let answer = adb(serial, ["shell", "pm", "uninstall", "--user", "\(userId)", Shell.quoted(packageName)])
+        return answer.ok && answer.stdout.contains("Success")
+    }
+
     /// Fully uninstall a package from the device (all identities).
     @discardableResult
     public func uninstallPackage(serial: String, packageName: String) -> Bool {
