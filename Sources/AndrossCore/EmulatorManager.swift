@@ -895,15 +895,23 @@ public enum ProcessRegistry {
         processes.filter { $0.isRunning }
     }
 
-    /// SIGTERM every still-running process; return how many were signalled.
+    /// Ask every still-running process to end, and end outright the ones
+    /// that have not gone after `grace` seconds. Returns how many were asked.
     @discardableResult
-    public static func terminateRunning(_ processes: [Process]) -> Int {
-        var signalled = 0
-        for process in processes where process.isRunning {
-            process.terminate()
-            signalled += 1
+    public static func terminateRunning(_ processes: [Process], grace: TimeInterval = 3) -> Int {
+        let running = processes.filter(\.isRunning)
+        for process in running { process.terminate() }
+        // One that is stuck does not act on being asked, and would be left
+        // running with nothing to turn it off: after a moment it is ended
+        // outright.
+        let deadline = Date().addingTimeInterval(grace)
+        while Date() < deadline, running.contains(where: \.isRunning) {
+            Thread.sleep(forTimeInterval: 0.1)
         }
-        return signalled
+        for process in running where process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
+        return running.count
     }
 }
 
