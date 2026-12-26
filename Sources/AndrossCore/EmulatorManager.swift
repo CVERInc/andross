@@ -14,6 +14,9 @@ public final class EmulatorManager: Sendable {
     public let androidHome: String
 
     private init() {
+        // Before andross runs adb for the first time, which starts the helper.
+        adbHelperWasThere = Self.adbHelperListening()
+        defer { if !adbHelperWasThere { startAdbHelper() } }
         let fm = FileManager.default
         let own = Self.ownAndroidHome, earlier = Self.earlierAndroidHome
         // Only when it can be added to: another version of Android would
@@ -104,6 +107,54 @@ public final class EmulatorManager: Sendable {
 
     public var emulatorInstalled: Bool {
         FileManager.default.fileExists(atPath: emulatorPath)
+    }
+
+    // MARK: - adb's helper
+    //
+    // The first adb command starts a helper that stays for good: it was
+    // still there after andross had quit. One that andross started goes when
+    // andross does, unless something else has come to depend on it.
+
+    /// Whether the helper was already running when andross opened: then it
+    /// is somebody else's, and is left alone.
+    private let adbHelperWasThere: Bool
+
+    private static var adbHelperPort: String {
+        ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"] ?? "5037"
+    }
+
+    private static func adbHelperListening() -> Bool {
+        Shell.run(["/usr/bin/nc", "-z", "-G", "1", "127.0.0.1", adbHelperPort], timeout: 3).ok
+    }
+
+    /// Start the helper, alone, before anything else runs adb. Several adb
+    /// commands started together with no helper each start one, and all but
+    /// the first abort: macOS files a crash report for each, one every time
+    /// andross opened (seen 2026-12-26). Started alone it took 0.06 s.
+    func startAdbHelper() {
+        guard FileManager.default.fileExists(atPath: adbPath), !Self.adbHelperListening() else { return }
+        Shell.run([adbPath, "start-server"], timeout: 10)
+    }
+
+    /// At quit, once Android is off: stop the helper andross started. Not
+    /// when it was there before andross, and not while it lists a device: a
+    /// phone on a cable or another tool's emulator is somebody using it.
+    public func stopAdbHelperIfOurs() {
+        guard !adbHelperWasThere, FileManager.default.fileExists(atPath: adbPath),
+              Self.adbHelperListening() else { return }
+        // A phone andross has just turned off is still listed, as offline,
+        // for a moment after its process has gone: seen 2026-12-26. It is
+        // given that moment to leave the list; what is listed after it is
+        // somebody else's.
+        let deadline = Date().addingTimeInterval(2)
+        while true {
+            let listed = Shell.run([adbPath, "devices"], timeout: 5)
+            guard listed.ok else { return }
+            if !AndrossParse.adbListsAnyDevice(listed.stdout) { break }
+            guard Date() < deadline else { return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        Shell.run([adbPath, "kill-server"], timeout: 5)
     }
 
     // MARK: - Device enumeration

@@ -76,6 +76,7 @@ final class AndrossAppDelegate: NSObject, NSApplicationDelegate {
         if androidOn { model.showTurningOff() }
         DispatchQueue.global(qos: .userInitiated).async {
             _ = EmulatorManager.shared.stopAll()
+            EmulatorManager.shared.stopAdbHelperIfOurs()
             // Through the run loop, not the main queue: while andross waits
             // to quit the queue is not served if the quit itself was asked
             // for from a job on it, and the answer would never arrive.
@@ -138,6 +139,11 @@ struct AndrossApp: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Close Window") { AppModel.shared.hideWindow() }
                     .keyboardShortcut("w")
+            }
+            // Where a Mac app keeps its settings: its own menu, and ⌘,.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { AppModel.shared.openSettings() }
+                    .keyboardShortcut(",")
             }
         }
     }
@@ -384,6 +390,13 @@ final class AppModel: ObservableObject {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         windowDidReturn()
+    }
+
+    /// From the menu or ⌘,: the window comes forward on Settings, whatever
+    /// it was showing or wherever it had been put away.
+    func openSettings() {
+        showWindow(restoring: false)
+        withAnimation(.easeIn(duration: 0.15)) { activeApp = .settings }
     }
 
     /// Streaming to a window nobody can see is only heat.
@@ -993,7 +1006,7 @@ final class AppModel: ObservableObject {
                 && manager.launchUntilForeground(serial: serial, packageName: app.packageName, userId: app.userId)
         }, finish: { _, launched in
             if !launched {
-                self.log("\(appName) didn't open — tap it again.")
+                self.log("\(appName) didn't open — click it again.")
             } else if self.headlessBoot {
                 self.openScreen(forApp: true)
             }
@@ -1348,7 +1361,7 @@ final class AppModel: ObservableObject {
                 && manager.launchUntilForeground(serial: serial, packageName: installed, userId: 0)
             await MainActor.run {
                 guard launched else {
-                    self.log("\(AppCatalog.displayName(for: installed)) didn't open — tap it to try again.")
+                    self.log("\(AppCatalog.displayName(for: installed)) didn't open — click it to try again.")
                     return
                 }
                 // Only when the phone has no window of its own; otherwise the
@@ -2545,7 +2558,7 @@ struct ContentView: View {
                             // Dock: four steady tiles, and only what is reached
                             // for daily. Upkeep lives in Settings. Labels reveal
                             // on hover.
-                            HStack(spacing: model.isLandscape ? 40 : 16) {
+                            HStack(spacing: HomeGrid.gap(landscape: model.isLandscape)) {
                                 dockIcon(title: "Android", icon: "iphone", showLabel: dockHovering) {
                                     model.openPhone()
                                 }
@@ -2759,7 +2772,7 @@ struct ContentView: View {
         if model.activeSerial != nil { return several ? model.activeDisplayName : nil }
         guard !model.homeApps.isEmpty else { return nil }
         let name = several ? model.targetPhone.map(model.displayName) : nil
-        return "\(name ?? "Android") is off — tap an app to start it."
+        return "\(name ?? "Android") is off — click an app to start it."
     }
 
     private var noAppsYet: some View {
@@ -2789,11 +2802,14 @@ struct ContentView: View {
     @ViewBuilder
     private func shelfView(_ shelf: ProfileShelf) -> some View {
         let offered = model.activeSerial != nil ? appsToAdd(to: shelf.userId, apps: model.homeApps) : []
-        let columns = model.isLandscape ? 6 : 3
+        // The dock's own columns, continued upwards: an app sits exactly
+        // above a dock tile, as on an iPhone.
+        let pitch = HomeGrid.pitch(landscape: model.isLandscape)
+        let columns = HomeGrid.columns(landscape: model.isLandscape)
         // The grid's width, and how far an icon sits inside its cell: the name
         // starts where the first icon does and "+" ends where the last one does.
-        let gridWidth = CGFloat(columns) * 86 + CGFloat(columns - 1) * 18
-        let inset: CGFloat = (86 - 58) / 2
+        let gridWidth = CGFloat(columns) * pitch
+        let inset: CGFloat = (pitch - HomeGrid.tile) / 2
         VStack(alignment: .leading, spacing: 12) {
             if let name = shelf.name {
                 HStack(spacing: 6) {
@@ -2854,7 +2870,7 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, inset)
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 18), count: columns), spacing: 20) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(pitch), spacing: 0), count: columns), spacing: 20) {
                     ForEach(shelf.apps) { app in
                         androidAppIcon(app, dimmed: model.activeSerial == nil) {
                             if model.activeSerial != nil {
@@ -2937,9 +2953,9 @@ struct ContentView: View {
                 Image(systemName: icon)
                     .font(.system(size: 24))
                     .foregroundStyle(tint)
-                    .frame(width: 58, height: 58)
+                    .frame(width: HomeGrid.tile, height: HomeGrid.tile)
                     .background(Color.white.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: HomeGrid.corner, style: .continuous))
 
                 if showLabel {
                     Text(title)
@@ -2983,8 +2999,8 @@ struct ContentView: View {
                             )
                     }
                 }
-                .frame(width: 58, height: 58)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .frame(width: HomeGrid.tile, height: HomeGrid.tile)
+                .clipShape(RoundedRectangle(cornerRadius: HomeGrid.corner, style: .continuous))
                 .opacity(dimmed ? 0.55 : 1)
 
                 Text(name)
@@ -2992,7 +3008,7 @@ struct ContentView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(Color.white.opacity(dimmed ? 0.6 : 0.9))
-                    .frame(maxWidth: 82)
+                    .frame(maxWidth: HomeGrid.pitch(landscape: model.isLandscape) - 4)
 
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -3001,6 +3017,20 @@ struct ContentView: View {
         .help(app.profileName.map { "\(name) · \($0)" } ?? name)
         .accessibilityLabel(app.profileName.map { "\(name), \($0)" } ?? name)
     }
+}
+
+/// One set of measures for the home screen and the dock under it, so that
+/// neither can be changed without the other: a tile is the same size in
+/// both, and the home screen's columns are the dock's.
+enum HomeGrid {
+    static let tile: CGFloat = 58
+    static let corner: CGFloat = 14
+    /// Between two tiles.
+    static func gap(landscape: Bool) -> CGFloat { landscape ? 40 : 16 }
+    /// From one tile's edge to the next one's.
+    static func pitch(landscape: Bool) -> CGFloat { tile + gap(landscape: landscape) }
+    /// The dock has four; a wide window fits one more on each side of them.
+    static func columns(landscape: Bool) -> Int { landscape ? 6 : 4 }
 }
 
 // APP VIEW 1: Devices app

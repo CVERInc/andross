@@ -329,6 +329,8 @@ extension EmulatorManager {
             before += item.package.size
         }
         try? FileManager.default.removeItem(at: URL(fileURLWithPath: androidHome).appendingPathComponent(".incoming"))
+        // adb may have arrived just now.
+        startAdbHelper()
         return nil
     }
 

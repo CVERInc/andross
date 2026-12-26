@@ -17,6 +17,16 @@ public enum AndrossParse {
         return serials
     }
 
+    /// Whether `adb devices` lists anything at all, in whatever state: a
+    /// phone on a cable that has not been allowed yet is still somebody's.
+    public static func adbListsAnyDevice(_ output: String) -> Bool {
+        output.components(separatedBy: .newlines).contains { line in
+            // A device is a serial, a tab and a state; adb's heading and
+            // its own start-up lines have no tab in them.
+            line.split(separator: "\t", omittingEmptySubsequences: true).count >= 2
+        }
+    }
+
     /// Parse `pm list users` output into user records.
     /// Lines look like: `UserInfo{0:Owner:c13} running` or `UserInfo{10:work:410}`.
     /// The name is whatever the user typed, colons included, so the id is read
