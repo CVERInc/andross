@@ -320,6 +320,9 @@ final class AppModel: ObservableObject {
     /// Esc on a page. One place decides, so the key always does something:
     /// tied to the field instead, it did nothing unless the cursor was in it.
     func escapePage() {
+        // A key held down is one Esc, not "drop the name, then leave".
+        // (Asked only of a key event: of any other, the question raises.)
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
         if editingName {
             editingName = false
             editsDropped += 1
@@ -940,9 +943,13 @@ final class AppModel: ObservableObject {
                     self.refreshIdentities()
                     Task { @MainActor in
                         await self.askOutsideJobs {
+                            guard !self.quitting else { return }
                             let alert = NSAlert()
                             alert.messageText = "Android didn't confirm removing \(name)"
-                            alert.informativeText = "Home shows what is still there."
+                            // With Android off, home shows what it remembers.
+                            alert.informativeText = self.activeSerial != nil
+                                ? "Home shows what is still there."
+                                : "Home shows what is still there once Android is on again."
                             alert.addButton(withTitle: "OK")
                             alert.runModal()
                         }
@@ -3421,10 +3428,11 @@ struct ProfilesAppView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Esc is the name's while one is being typed or edited (see
-        // escapePage). The values come in as arguments: read from the view
-        // inside these, they would be the ones from before the change.
-        .onChange(of: renaming) { model.editingName = $0 != nil || !newName.isEmpty }
-        .onChange(of: newName) { model.editingName = renaming != nil || !$0.isEmpty }
+        // escapePage). One answer is watched, and only its new value used:
+        // read from the view inside the closure, the names would be the ones
+        // from before the change, and two closures set each other back.
+        // With Android off there is no field, so no name to drop.
+        .onChange(of: model.activeSerial != nil && (renaming != nil || !newName.isEmpty)) { model.editingName = $0 }
         .onChange(of: model.editsDropped) { _ in
             renaming = nil
             newName = ""
