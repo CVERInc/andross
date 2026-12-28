@@ -2574,10 +2574,9 @@ class ConfiguratorNSView: NSView {
         guard let window = self.window else { return }
         // The island's window controls need this exact window — the same reason
         // the chip bar captures it rather than reaching for NSApp.keyWindow,
-        // which cannot be counted on here: AppKit says a borderless window
-        // cannot become key. Measured 2026-12-26 it nevertheless is key when
-        // the app first comes forward, and is not after it was closed and
-        // shown again (finding 39 in docs/SPEC-apps-first.md).
+        // which was not to be counted on here: AppKit will not make a
+        // borderless window key when asked to (finding 39 in
+        // docs/SPEC-apps-first.md, and KeyWindow below for what changed).
         AppModel.shared.mainWindow = window
         if initial {
             // Borderless: the window contributes zero system-drawn pixels
@@ -2592,6 +2591,9 @@ class ConfiguratorNSView: NSView {
             // AX-driven presses) — dead weight pretending to be chrome.
             // Hand-drawn dots + explicit actions are what actually work.
             window.styleMask = [.borderless, .resizable, .miniaturizable, .closable]
+            // Borderless also means AppKit will not make the window key when
+            // asked to, and then nothing typed arrives: see KeyWindow.
+            KeyWindow.allow(window)
             // The app is hard dark-themed (preferredColorScheme(.dark)); pin
             // the window appearance so AppKit-side chrome — the glass
             // material — renders dark too.
