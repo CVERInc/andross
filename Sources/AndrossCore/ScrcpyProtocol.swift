@@ -271,21 +271,13 @@ public enum ScrcpyControl {
     ///
     /// Two more things INJECT_TEXT cannot carry, and the clipboard can: text
     /// past its 300 bytes, which it would cut short without a word, and a line
-    /// break inside the text, which as a key event is the Enter key — in a
-    /// chat that sends the message halfway through.
-    ///
-    /// One line that only ends in a break, as a line copied whole does, is
-    /// still typed, without the break: pasted, it would put the break in the
-    /// field and the text on the phone's clipboard, and typed with it, Enter
-    /// would be pressed for you. A tab stays a key: it moves to the next field.
+    /// break, which as a key event is the Enter key — in a chat that sends the
+    /// message halfway through.
+    /// A tab stays a key: it moves to the next field.
     public static func textInjection(_ text: String) -> [UInt8] {
-        var line = text.unicodeScalars[...]
-        while let last = line.last, last == "\n" || last == "\r" { line.removeLast() }
-        let keysCanTypeIt = !line.isEmpty
-            && line.reduce(0) { $0 + UTF8.width($1) } <= 300
-            && line.allSatisfy { $0.isASCII && ($0.value >= 0x20 || $0 == "\t") && $0.value != 0x7F }
-        return keysCanTypeIt ? textEvent(String(String.UnicodeScalarView(line)))
-                             : setClipboardEvent(clipboardText(text), paste: true)
+        let keysCanTypeIt = text.utf8.count <= 300
+            && text.unicodeScalars.allSatisfy { $0.isASCII && ($0.value >= 0x20 || $0 == "\t") && $0.value != 0x7F }
+        return keysCanTypeIt ? textEvent(text) : setClipboardEvent(clipboardText(text), paste: true)
     }
 
     /// The most text one clipboard message carries: scrcpy's own limit

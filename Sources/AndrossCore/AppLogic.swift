@@ -191,15 +191,18 @@ public enum KeyRoute: Equatable {
 ///
 /// Cmd+V becomes text rather than a KEYCODE_PASTE, so it pastes what is on the
 /// *Mac's* clipboard — the phone's own clipboard is a different thing, and the
-/// one you just copied from is this one.
+/// one you just copied from is this one. The line breaks a copy ends in are
+/// left out: a line copied whole carries one, and on the phone it would be a
+/// break in the field or the Enter key, neither of which was asked for.
 public func routeMacKey(virtualKey: UInt16,
                         characters: String?,
                         commandHeld: Bool,
                         clipboard: String?) -> KeyRoute {
     if commandHeld {
         guard virtualKey == 9 else { return .ignore }   // 9 = V
-        guard let clipboard, !clipboard.isEmpty else { return .ignore }
-        return .text(clipboard)
+        guard var pasted = clipboard?.unicodeScalars[...] else { return .ignore }
+        while let last = pasted.last, last == "\n" || last == "\r" { pasted.removeLast() }
+        return pasted.isEmpty ? .ignore : .text(String(String.UnicodeScalarView(pasted)))
     }
 
     switch virtualKey {

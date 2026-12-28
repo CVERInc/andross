@@ -25,9 +25,10 @@ final class Composer: NSObject, NSTextViewDelegate {
     var send: ((String) -> Void)?
     fileprivate weak var host: ComposerHostView?
 
-    /// Text the field held when something other than Return or Esc closed it:
-    /// the window was hidden or minimised, the page was left, the stream
-    /// stopped. It is back in the field the next time it opens.
+    /// Text the field held when the window was hidden or minimised, or the
+    /// stream stopped, with the field open. It is back in the field the next
+    /// time it opens. Leaving on purpose drops it (`forget`): it was written
+    /// for one place on the phone, and nothing here knows which.
     private var draft = ""
     /// The key that closed the field, until it is let go. Held a moment too
     /// long, Return would otherwise go on as Enter on the phone, which in a
@@ -74,11 +75,11 @@ final class Composer: NSObject, NSTextViewDelegate {
         }
         isOpen = true
         closedBy = nil
-        if !draft.isEmpty {
-            host.textView.string = draft
-            host.textView.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
-            draft = ""
-        }
+        // Set every time, kept text or none: whatever an input method wrote
+        // into the hidden field after it closed goes with this.
+        host.textView.string = draft
+        host.textView.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
+        draft = ""
         host.textView.inputContext?.activate()
         host.textView.keyDown(with: event)
         return true
@@ -99,12 +100,20 @@ final class Composer: NSObject, NSTextViewDelegate {
     func refocus() {
         guard isOpen, let host, let window = host.window, window.firstResponder !== host.textView else { return }
         window.makeFirstResponder(host.textView)
+        host.textView.inputContext?.activate()   // as in `open`: not done in time otherwise
     }
 
     /// Closes the field and keeps its text for the next time: for when it is
     /// not the user who closed it.
     func suspend() {
         shut(keepingText: true)
+    }
+
+    /// Closes the field and drops its text, kept text included: the user is
+    /// going somewhere else on the phone.
+    func forget() {
+        shut(keepingText: false)
+        draft = ""
     }
 
     /// Esc: closes the field and drops what was in it.
@@ -133,15 +142,17 @@ final class Composer: NSObject, NSTextViewDelegate {
         if let event = NSApp.currentEvent, event.type == .keyDown { closedBy = event.keyCode }
         guard let host else { return }
         let view = host.textView
-        // What was still being composed is not text yet: it goes, kept or not.
-        let marked = view.markedRange()
-        view.inputContext?.discardMarkedText()
-        view.unmarkText()
+        // What was still being composed is not text yet: it goes, kept or
+        // not. Worked out before the input method is told, while the range
+        // still points at what it was read from.
         var text = view.string as NSString
+        let marked = view.markedRange()
         if marked.location != NSNotFound, NSMaxRange(marked) <= text.length {
             text = text.replacingCharacters(in: marked, with: "") as NSString
         }
         draft = keepingText ? text as String : ""
+        view.inputContext?.discardMarkedText()
+        view.unmarkText()
         view.string = ""
         undo.removeAllActions()
         host.isHidden = true
@@ -156,11 +167,18 @@ final class Composer: NSObject, NSTextViewDelegate {
     /// what it had no use for, so Return while choosing a candidate chooses
     /// the candidate and never reaches this.
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        // A key held down sends and cancels once. Without this, Esc held to
+        // drop a composition goes on to drop the whole text, and Return held
+        // to take a candidate goes on to send.
+        let held: Bool = {
+            guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+            return event.isARepeat
+        }()
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
                 breakLine(in: textView)
-            } else {
+            } else if !held {
                 commit()
             }
             return true
@@ -170,12 +188,12 @@ final class Composer: NSObject, NSTextViewDelegate {
             breakLine(in: textView)
             return true
         case #selector(NSResponder.cancelOperation(_:)):
-            cancel()
+            if !held { cancel() }
             return true
         case #selector(NSResponder.complete(_:)):
             // Esc can arrive under this name, and so do F5 and Option-Esc,
             // which ask for a word to be completed: only Esc closes.
-            if let event = NSApp.currentEvent, event.type == .keyDown, event.keyCode == 53,
+            if !held, let event = NSApp.currentEvent, event.type == .keyDown, event.keyCode == 53,
                !event.modifierFlags.contains(.option) {
                 cancel()
             }
