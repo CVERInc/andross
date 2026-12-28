@@ -227,9 +227,10 @@ public func routeMacKey(virtualKey: UInt16,
 /// Whether a key pressed at the phone opens the composer instead of going to
 /// the phone as it is.
 ///
-/// Only when the Mac's input source composes (pinyin, zhuyin, kana): with a
-/// plain layout every key still goes straight to the phone, so a search that
-/// answers each letter, a game, a password field all behave as before. And
+/// Only when the Mac's input source composes (pinyin, zhuyin, kana; how that
+/// is told is in `Composer.inputSourceComposes`): with any other source every
+/// key still goes straight to the phone, so a search that answers each
+/// letter, a game, a password field all behave as before. And
 /// only for a key that starts text — space, Return, Delete, the arrows and
 /// Esc mean something to the phone on their own, and with nothing composed
 /// yet the input method has no use for them.

@@ -585,6 +585,15 @@ expectEqual(ScrcpyControl.textInjection(String(repeating: "a", count: 300)).firs
 let longInjection = ScrcpyControl.textInjection(String(repeating: "a", count: 301))
 expectEqual(longInjection.first, 9, "textInjection sends plain text past 300 bytes over the clipboard, where the key path would cut it")
 expectEqual(longInjection.count, 1 + 8 + 1 + 4 + 301, "textInjection keeps every byte of a long text")
+let copiedLine = ScrcpyControl.textInjection("ls -la\n")
+expectEqual(copiedLine.first, 1, "textInjection types one line that only ends in a break")
+expectEqual(copiedLine.count, 1 + 4 + 6, "textInjection leaves that break out: as a key it would press Enter")
+expectEqual(ScrcpyControl.textInjection("ls -la\r\n").count, 1 + 4 + 6, "textInjection leaves out a Windows line ending too")
+expectEqual(ScrcpyControl.textInjection("name\tsecret").first, 1, "textInjection keeps a tab as a key: it moves to the next field")
+expectEqual(ScrcpyControl.textInjection("\n").first, 9, "textInjection has nothing to type in a lone line break")
+let hugeInjection = ScrcpyControl.textInjection(String(repeating: "測", count: 100_000))
+expectEqual(hugeInjection.count, 1 + 8 + 1 + 4 + (ScrcpyControl.clipboardTextLimit / 3) * 3,
+            "textInjection cuts a text past scrcpy's clipboard limit on a character's edge")
 
 // MARK: composerOpens
 

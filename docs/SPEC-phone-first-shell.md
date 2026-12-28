@@ -108,8 +108,9 @@ The flow that stuck the maintainer. Home is the only stage; no surface-hopping.
    text sessions, or an invisible NSTextInputClient proxy that lets IME
    compose and forwards committed strings via `sendText`. Spec: composing
    Chinese in LINE works; escape/arrow keys still reach Android.
-   *Done another way: a Mac text field over the phone, not composing inside
-   the Android app. See finding 41 in SPEC-apps-first.md.*
+   *Answered another way, which is not this spec: a Mac text field over the
+   phone, not composing inside the Android app, and not yet tried in a chat
+   app. See finding 41 in SPEC-apps-first.md.*
 2. **Real app icons.** Pull each launcher app's icon from its APK (extract on
    install/refresh, cache by package+version); letter tile stays as fallback.
 3. **Launcher filter.** Grid shows only apps with a launcher intent —

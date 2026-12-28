@@ -10,8 +10,8 @@ import AndrossCore
 /// plain letters and useless for Chinese or Japanese. So when the Mac's
 /// current input source is one that composes, the first key opens this
 /// instead — an ordinary Mac text field laid over the phone's screen. The
-/// input method composes into it the way it does anywhere on a Mac, and Return
-/// puts the finished text on the phone in one piece.
+/// input method composes into it, and Return puts the finished text on the
+/// phone in one piece.
 ///
 /// AppKit all the way down, not SwiftUI: the phone's screen is covered by an
 /// NSView that takes every click, and anything SwiftUI draws over that view
@@ -25,13 +25,35 @@ final class Composer: NSObject, NSTextViewDelegate {
     var send: ((String) -> Void)?
     fileprivate weak var host: ComposerHostView?
 
+    /// Text the field held when something other than Return or Esc closed it:
+    /// the window was hidden or minimised, the page was left, the stream
+    /// stopped. It is back in the field the next time it opens.
+    private var draft = ""
+    /// The key that closed the field, until it is let go. Held a moment too
+    /// long, Return would otherwise go on as Enter on the phone, which in a
+    /// chat sends the message, and Esc as Back.
+    private var closedBy: UInt16?
+    /// The field's own, emptied when it closes: the window's would carry
+    /// steps from a text that has been sent into the next one.
+    private let undo = UndoManager()
+
     /// Whether the Mac's current input source composes — pinyin, zhuyin, kana —
     /// as opposed to a layout whose keys are the letters printed on them.
+    ///
+    /// Two marks, both the system's own: it is not a keyboard layout, and it
+    /// cannot type ASCII. Either alone is wrong. Russian, Greek, Thai cannot
+    /// type ASCII and compose nothing; the Roman mode of the Japanese input
+    /// method is not a layout and types plain letters. Not covered: an input
+    /// method that composes and can type ASCII, as Vietnamese Telex does.
+    /// Its keys go to the phone as they are, as they did before.
     static func inputSourceComposes() -> Bool {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-              let property = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable)
+              let ascii = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable),
+              let type = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
         else { return false }
-        return !CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(property).takeUnretainedValue())
+        let isLayout = CFEqual(Unmanaged<CFString>.fromOpaque(type).takeUnretainedValue(), kTISTypeKeyboardLayout)
+        let typesASCII = CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(ascii).takeUnretainedValue())
+        return !isLayout && !typesASCII
     }
 
     /// Opens the field, gives it the keyboard, and hands it the key that
@@ -51,31 +73,84 @@ final class Composer: NSObject, NSTextViewDelegate {
             return false
         }
         isOpen = true
+        closedBy = nil
+        if !draft.isEmpty {
+            host.textView.string = draft
+            host.textView.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
+            draft = ""
+        }
         host.textView.inputContext?.activate()
         host.textView.keyDown(with: event)
         return true
     }
 
-    /// Closes the field and drops what was in it.
-    func close() {
-        guard isOpen, let host else { isOpen = false; return }
-        isOpen = false
-        host.textView.inputContext?.discardMarkedText()
-        host.textView.string = ""
-        host.isHidden = true
-        if host.window?.firstResponder === host.textView { host.window?.makeFirstResponder(nil) }
+    /// True for the repeats of the key that closed the field. The first key
+    /// pressed afresh ends it.
+    func swallowsRepeat(of event: NSEvent) -> Bool {
+        guard let key = closedBy else { return false }
+        if event.isARepeat, event.keyCode == key { return true }
+        closedBy = nil
+        return false
+    }
+
+    /// Gives the keyboard back to the field if something took it: while the
+    /// field is open every key is meant for it, and one that went elsewhere
+    /// would reach neither the field nor the phone.
+    func refocus() {
+        guard isOpen, let host, let window = host.window, window.firstResponder !== host.textView else { return }
+        window.makeFirstResponder(host.textView)
+    }
+
+    /// Closes the field and keeps its text for the next time: for when it is
+    /// not the user who closed it.
+    func suspend() {
+        shut(keepingText: true)
+    }
+
+    /// Esc: closes the field and drops what was in it.
+    func cancel() {
+        shut(keepingText: false)
     }
 
     /// Return, or the arrow button.
     @objc func commit() {
-        guard isOpen, let host, !host.textView.hasMarkedText() else { return }
+        guard isOpen, let host else { return }
+        // Only the button gets here in mid-composition: Return is the input
+        // method's then. What is being composed is taken as it stands.
+        if host.textView.hasMarkedText() {
+            host.textView.unmarkText()
+            host.textView.inputContext?.discardMarkedText()
+        }
         let text = host.textView.string
         let deliver = send
-        close()
+        shut(keepingText: false)
         if !text.isEmpty { deliver?(text) }
     }
 
+    private func shut(keepingText: Bool) {
+        guard isOpen else { return }
+        isOpen = false
+        if let event = NSApp.currentEvent, event.type == .keyDown { closedBy = event.keyCode }
+        guard let host else { return }
+        let view = host.textView
+        // What was still being composed is not text yet: it goes, kept or not.
+        let marked = view.markedRange()
+        view.inputContext?.discardMarkedText()
+        view.unmarkText()
+        var text = view.string as NSString
+        if marked.location != NSNotFound, NSMaxRange(marked) <= text.length {
+            text = text.replacingCharacters(in: marked, with: "") as NSString
+        }
+        draft = keepingText ? text as String : ""
+        view.string = ""
+        undo.removeAllActions()
+        host.isHidden = true
+        if host.window?.firstResponder === view { host.window?.makeFirstResponder(nil) }
+    }
+
     // MARK: NSTextViewDelegate
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
     /// The input method has first claim on every key. What arrives here is
     /// what it had no use for, so Return while choosing a candidate chooses
@@ -84,19 +159,37 @@ final class Composer: NSObject, NSTextViewDelegate {
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
-                textView.insertNewlineIgnoringFieldEditor(nil)
+                breakLine(in: textView)
             } else {
                 commit()
             }
             return true
-        case #selector(NSResponder.cancelOperation(_:)), #selector(NSResponder.complete(_:)):
-            close()
+        case #selector(NSResponder.insertLineBreak(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            // The other bindings for a line break. Left to the text view, one
+            // of them puts in a line separator the phone has no use for.
+            breakLine(in: textView)
             return true
-        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+        case #selector(NSResponder.cancelOperation(_:)):
+            cancel()
             return true
+        case #selector(NSResponder.complete(_:)):
+            // Esc can arrive under this name, and so do F5 and Option-Esc,
+            // which ask for a word to be completed: only Esc closes.
+            if let event = NSApp.currentEvent, event.type == .keyDown, event.keyCode == 53,
+               !event.modifierFlags.contains(.option) {
+                cancel()
+            }
+            return true
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)),
+             #selector(NSWindow.selectNextKeyView(_:)), #selector(NSWindow.selectPreviousKeyView(_:)):
+            return true   // nowhere to go: the keyboard stays in the field
         default:
             return false
         }
+    }
+
+    private func breakLine(in textView: NSTextView) {
+        textView.insertText("\n", replacementRange: textView.selectedRange())
     }
 
     func textDidChange(_ notification: Notification) {
@@ -174,9 +267,10 @@ final class ComposerHostView: NSView {
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
-    /// The dimmed part takes clicks and does nothing with them: a stray one
-    /// should neither reach the phone nor lose what was typed.
-    override func mouseDown(with event: NSEvent) {}
+    /// The dimmed part takes clicks and sends them nowhere: a stray one should
+    /// neither reach the phone nor lose what was typed. It does make sure the
+    /// field still has the keyboard.
+    override func mouseDown(with event: NSEvent) { Composer.shared.refocus() }
     override func mouseDragged(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {}
     override func rightMouseDown(with event: NSEvent) {}
@@ -236,6 +330,8 @@ private final class FillView: NSView {
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     override var isOpaque: Bool { false }
+    // A view that is not opaque lets a drag move the window unless it says no.
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override func draw(_ dirtyRect: NSRect) {
         color.setFill()
@@ -259,6 +355,6 @@ struct ComposerHost: NSViewRepresentable {
     func updateNSView(_ view: ComposerHostView, context: Context) {}
 
     static func dismantleNSView(_ view: ComposerHostView, coordinator: ()) {
-        Composer.shared.close()
+        Composer.shared.suspend()
     }
 }

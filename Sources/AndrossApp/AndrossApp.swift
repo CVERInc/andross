@@ -2149,6 +2149,12 @@ private struct ChipBarView: View {
 
     private func navKey(icon: String, key: EmulatorManager.AndroidKey, label: String) -> some View {
         Button {
+            // With the composer open, the first thing these leave is the
+            // composer: its text is kept, and Back goes no further than that.
+            if Composer.shared.isOpen {
+                Composer.shared.suspend()
+                if key == .back { return }
+            }
             guard let serial = model.activeSerial else { return }
             Task.detached(priority: .userInitiated) {
                 _ = EmulatorManager.shared.inputKey(serial: serial, key: key)

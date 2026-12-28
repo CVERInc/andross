@@ -290,7 +290,11 @@ struct ScreenAppView: View {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // While the composer is open every key is its own: the Mac's
             // input method needs them all, Return and Esc included.
-            if composer.isOpen { return event }
+            if composer.swallowsRepeat(of: event) { return nil }
+            if composer.isOpen {
+                composer.refocus()
+                return event
+            }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let commandHeld = flags.contains(.command)
             if composerOpens(characters: event.characters,
@@ -316,7 +320,7 @@ struct ScreenAppView: View {
     }
 
     private func stopKeyMonitor() {
-        Composer.shared.close()
+        Composer.shared.suspend()
         Composer.shared.send = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
