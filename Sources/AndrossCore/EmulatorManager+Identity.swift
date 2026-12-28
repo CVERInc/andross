@@ -88,7 +88,8 @@ extension EmulatorManager {
     /// clipboard access" under Privacy, per profile, and it can be turned on
     /// again there; andross sets it off again the next time the profile's
     /// screen is shown. The cost is the same line for clipboard reads andross
-    /// has no part in.
+    /// has no part in. A profile that runs alongside the first follows the
+    /// first one's setting (measured), so it needs none of its own.
     public func quietPasteNotice(serial: String, userId: Int) {
         adb(serial, ["shell", "settings", "put", "--user", "\(userId)", "secure",
                      "clipboard_show_access_notifications", "0"])
