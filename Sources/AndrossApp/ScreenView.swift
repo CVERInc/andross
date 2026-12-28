@@ -443,7 +443,11 @@ struct ScreenAppView: View {
         displayView.reset()
 
         let launcher = await Task.detached(priority: .userInitiated) {
-            EmulatorManager.shared.defaultLauncherPackage(serial: serial)
+            // The profile on screen when the stream starts; one that comes
+            // forward later is covered where it comes forward.
+            let manager = EmulatorManager.shared
+            manager.quietPasteNotice(serial: serial, userId: manager.currentUserId(serial: serial))
+            return manager.defaultLauncherPackage(serial: serial)
         }.value
 
         let newClient = ScrcpyClient(serial: serial)

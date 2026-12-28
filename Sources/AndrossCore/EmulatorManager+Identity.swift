@@ -78,6 +78,22 @@ extension EmulatorManager {
         return AndrossParse.maxUsers(from: result.stdout)
     }
 
+    /// Turns off Android's line "… pasted from your clipboard" for one profile.
+    ///
+    /// Android says it whenever an app reads a clipboard that something else
+    /// filled, and text typed on the Mac in Chinese or Japanese reaches the
+    /// phone by exactly that: andross fills the clipboard and the app in front
+    /// pastes it. So the line came up for every message (5 times of 5 on
+    /// Android 14, none of 2 with this). It is Android's own switch, "Show
+    /// clipboard access" under Privacy, per profile, and it can be turned on
+    /// again there; andross sets it off again the next time the profile's
+    /// screen is shown. The cost is the same line for clipboard reads andross
+    /// has no part in.
+    public func quietPasteNotice(serial: String, userId: Int) {
+        adb(serial, ["shell", "settings", "put", "--user", "\(userId)", "secure",
+                     "clipboard_show_access_notifications", "0"])
+    }
+
     /// Put a profile in front. `-w` asks Android to answer only once the
     /// switch is done; the loop after it covers an Android that answers early.
     /// Even so, callers open the app until it is seen in front: an app opened
@@ -104,6 +120,7 @@ extension EmulatorManager {
         while Date() < deadline {
             if currentUserId(serial: serial) == userId {
                 adb(serial, ["shell", "wm", "dismiss-keyguard"])
+                quietPasteNotice(serial: serial, userId: userId)
                 return true
             }
             Thread.sleep(forTimeInterval: 0.4)
