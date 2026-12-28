@@ -578,6 +578,32 @@ expectEqual(Array(cjkInjection[14...]), Array("測".utf8),
 expectEqual(ScrcpyControl.textInjection("測試123").first, 9,
             "textInjection sends mixed CJK+ASCII over the clipboard — INJECT_TEXT would drop the CJK half")
 
+expectEqual(ScrcpyControl.textInjection("line one\nline two").first, 9,
+            "textInjection sends a line break over the clipboard — as a key it is Enter, which sends a chat message halfway")
+expectEqual(ScrcpyControl.textInjection(String(repeating: "a", count: 300)).first, 1,
+            "textInjection still types 300 plain bytes as keys")
+let longInjection = ScrcpyControl.textInjection(String(repeating: "a", count: 301))
+expectEqual(longInjection.first, 9, "textInjection sends plain text past 300 bytes over the clipboard, where the key path would cut it")
+expectEqual(longInjection.count, 1 + 8 + 1 + 4 + 301, "textInjection keeps every byte of a long text")
+
+// MARK: composerOpens
+
+expect(composerOpens(characters: "n", shortcutHeld: false, inputSourceComposes: true),
+       "a letter opens the composer when the Mac's input source composes")
+expect(!composerOpens(characters: "n", shortcutHeld: false, inputSourceComposes: false),
+       "a letter goes straight to the phone with a plain layout")
+expect(!composerOpens(characters: "v", shortcutHeld: true, inputSourceComposes: true),
+       "a shortcut never opens the composer")
+for (name, chars) in [("space", " "), ("Return", "\r"), ("Delete", "\u{7F}"), ("Esc", "\u{1B}"),
+                      ("Tab", "\t"), ("left arrow", "\u{F702}"), ("F5", "\u{F708}")] {
+    expect(!composerOpens(characters: chars, shortcutHeld: false, inputSourceComposes: true),
+           "\(name) goes to the phone and does not open the composer")
+}
+expect(composerOpens(characters: ";", shortcutHeld: false, inputSourceComposes: true),
+       "punctuation opens the composer: zhuyin composes on those keys")
+expect(!composerOpens(characters: nil, shortcutHeld: false, inputSourceComposes: true),
+       "a key with no characters does not open the composer")
+
 // MARK: routeMacKey
 
 expectEqual(routeMacKey(virtualKey: 0, characters: "測試123", commandHeld: false, clipboard: nil),

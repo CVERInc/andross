@@ -268,8 +268,15 @@ public enum ScrcpyControl {
     /// So non-ASCII goes over the clipboard with the paste flag set, the same
     /// route scrcpy's own client uses for it. The cost is the phone's clipboard,
     /// which this overwrites; the alternative is text that silently vanishes.
+    ///
+    /// Two more things INJECT_TEXT cannot carry, and the clipboard can: text
+    /// past its 300 bytes, which it would cut short without a word, and a line
+    /// break, which as a key event is the Enter key — in a chat that sends the
+    /// message halfway through.
     public static func textInjection(_ text: String) -> [UInt8] {
-        text.allSatisfy(\.isASCII) ? textEvent(text) : setClipboardEvent(text, paste: true)
+        let keysCanTypeIt = text.utf8.count <= 300
+            && text.unicodeScalars.allSatisfy { $0.isASCII && $0.value >= 0x20 && $0.value != 0x7F }
+        return keysCanTypeIt ? textEvent(text) : setClipboardEvent(text, paste: true)
     }
 
     /// TYPE_BACK_OR_SCREEN_ON — the reference client's Back key path

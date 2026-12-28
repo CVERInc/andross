@@ -224,6 +224,22 @@ public func routeMacKey(virtualKey: UInt16,
     return typable.isEmpty ? .ignore : .text(typable)
 }
 
+/// Whether a key pressed at the phone opens the composer instead of going to
+/// the phone as it is.
+///
+/// Only when the Mac's input source composes (pinyin, zhuyin, kana): with a
+/// plain layout every key still goes straight to the phone, so a search that
+/// answers each letter, a game, a password field all behave as before. And
+/// only for a key that starts text — space, Return, Delete, the arrows and
+/// Esc mean something to the phone on their own, and with nothing composed
+/// yet the input method has no use for them.
+public func composerOpens(characters: String?, shortcutHeld: Bool, inputSourceComposes: Bool) -> Bool {
+    guard inputSourceComposes, !shortcutHeld,
+          let scalar = characters?.unicodeScalars.first else { return false }
+    // 0xF700–0xF8FF is where AppKit puts the arrows and the function keys.
+    return scalar.value > 0x20 && scalar.value != 0x7F && !(0xF700...0xF8FF).contains(scalar.value)
+}
+
 /// Bezel (points) between the window edge and the embedded screen — the only
 /// part of the window left draggable once the phone fills it, so it can't go
 /// to zero: the window is borderless and the screen's own interaction view
