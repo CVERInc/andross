@@ -4,9 +4,11 @@ import ObjectiveC
 /// Lets andross's window take the keyboard.
 ///
 /// The window is borderless, and AppKit answers `canBecomeKey` with no for a
-/// window that has no title bar. Keys are sent only to the key window, so
-/// with that answer nothing typed ever arrives: not a name in a text field,
-/// not Esc, not Return. A window of our own class would simply override the
+/// window that has no title bar. It makes the window key all the same when
+/// the app first comes forward, and refuses once the window was hidden and
+/// is shown again. Keys are sent only to the key window, so from then on
+/// nothing typed arrived: a click put the cursor in a name field and the
+/// letters went nowhere. A window of our own class would simply override the
 /// answer. This one is made by SwiftUI, whose class cannot be subclassed
 /// from here, so the answer is changed on that class, for this one window:
 /// every other window of the class keeps what it answered before.

@@ -38,8 +38,10 @@ private struct ScreenInteraction: NSViewRepresentable {
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
 
-        // The borderless window never becomes key, so every click arrives
-        // as a "first mouse" — accept it or we'd never see any events.
+        // Written when the borderless window was often not key, so that a
+        // click arrived as a "first mouse" — accept it or we'd never see
+        // any events. Kept now that it can be key (KeyWindow): the first
+        // click after another app should still be a finger on the phone.
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
@@ -102,17 +104,14 @@ private struct ScreenInteraction: NSViewRepresentable {
             onScroll?(convert(event.locationInWindow, from: nil), bounds.size, deltaX, deltaY, moment)
         }
 
-        // No keyDown override here on purpose. This window is borderless, so
-        // AppKit never lets it become key, and a view inside a window that is
-        // never key is never sent keyDown — the override that used to live here
-        // was called exactly zero times, which is why "click screen to type"
-        // never typed anything. Keys are picked up by a local event monitor in
-        // ScreenAppView instead (the app is frontmost, so the events do arrive;
-        // they simply have no key window to be routed to).
-        // "Never key" is what was believed then. Measured 2026-12-26 it is not
-        // that simple (finding 39 in docs/SPEC-apps-first.md): AppKit reports
-        // this window as key when the app first comes forward. The monitor
-        // works either way, which is the reason to keep it.
+        // No keyDown override here on purpose. One lived here once and was
+        // called exactly zero times, which is why "click screen to type"
+        // never typed anything: the window was borderless and, as believed
+        // then, never key. What was measured later is finding 39 in
+        // docs/SPEC-apps-first.md: it was key at first and not after being
+        // hidden and shown, and since KeyWindow it can always be. Keys are
+        // picked up by a local event monitor in ScreenAppView instead, which
+        // sees them before any window does and so never depended on this.
     }
 
     func makeNSView(context: Context) -> InteractionView {
@@ -273,14 +272,14 @@ struct ScreenAppView: View {
 
     /// Keys can only be caught with a local monitor here.
     ///
-    /// The window is borderless, so AppKit refuses to make it key, and keyDown
-    /// is only ever delivered to a key window's first responder — the view's own
-    /// keyDown override never fired once. The events do reach the *process*
-    /// (andross is the frontmost app when you're typing at it); they just have
-    /// nowhere to be routed. A local monitor reads them off the app's event
-    /// stream before that routing, and returning nil swallows them so the phone
-    /// is the only thing that hears the keystroke. (For "refuses to make it
-    /// key", see the note in InteractionView: measured since, and less simple.)
+    /// The window was borderless and often not key, and keyDown is only ever
+    /// delivered to a key window's first responder — the view's own keyDown
+    /// override never fired once. The events did reach the *process* (andross
+    /// is the frontmost app when you're typing at it); they had nowhere to be
+    /// routed. A local monitor reads them off the app's event stream before
+    /// that routing, and returning nil swallows them so the phone is the only
+    /// thing that hears the keystroke. That still holds now that the window
+    /// can be key (KeyWindow): the monitor comes first either way.
     private func startKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
