@@ -14,6 +14,9 @@ public final class EmulatorManager: Sendable {
     public let androidHome: String
 
     private init() {
+        // Before anything at all is started: some of it is started with
+        // this process's own environment and not through Shell.
+        _ = Shell.adbLeavesUSBAlone
         // Before anything else here runs adb.
         defer { startAdbHelper() }
         let fm = FileManager.default

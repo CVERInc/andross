@@ -132,6 +132,13 @@ into `~/Library/Application Support/andross/Android`. A Mac where an earlier
 version had Homebrew put it under `/opt/homebrew/share/android-commandlinetools`
 keeps using that copy.
 
+andross tells adb's background helper not to look at USB (`ADB_USB=0`): it uses
+no phone on USB, and a helper that looks makes macOS ask whether "andross" may
+"access files on a removable volume" on any Mac with a USB disk or card reader.
+So a helper andross started does not list a phone plugged into USB. To use adb
+with one, run `adb kill-server` and then your own adb command; andross goes on
+with the helper that starts.
+
 ---
 
 ## 📌 Honest boundaries

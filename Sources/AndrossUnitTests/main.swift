@@ -557,6 +557,12 @@ expectEqual(phoneWindowSize(isTablet: true, isLandscape: true), CGSize(width: 80
 // MARK: scrcpy text injection (INJECT_TEXT vs SET_CLIPBOARD)
 
 // ASCII rides INJECT_TEXT (type 1): 4-byte length, then the UTF-8 bytes.
+// adb's helper is told to leave USB alone, in what Shell gives a child and in
+// what a child started any other way inherits.
+expectEqual(Shell.run(["/usr/bin/printenv", "ADB_USB"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines), "0",
+            "a program started through Shell is told ADB_USB=0")
+expectEqual(getenv("ADB_USB").map { String(cString: $0) }, "0", "and so is this process's own environment")
+
 let asciiInjection = ScrcpyControl.textInjection("hi")
 expectEqual(asciiInjection, [1, 0, 0, 0, 2, 0x68, 0x69],
             "textInjection sends ASCII as INJECT_TEXT")

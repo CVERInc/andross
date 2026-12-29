@@ -7,9 +7,33 @@ public enum Shell {
     /// person's.
     private static let resolvedPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
+    /// Tells adb's helper to leave USB alone, by the switch adb has for it,
+    /// for every program andross starts from here on, however it is started.
+    ///
+    /// The helper looks over the Mac's USB devices as it starts, for phones.
+    /// A disk or a card reader on USB is one of them, and macOS then asks, in
+    /// andross's name since andross started the helper, whether "andross"
+    /// may "access files on a removable volume". andross uses no phone on
+    /// USB and nothing on such a volume. Measured with a helper started alone
+    /// from an app of its own, one card reader with a volume in it on the bus:
+    /// the question's log entry at 3 starts of 3 as adb ships, at 2 of 2 with
+    /// `ADB_LIBUSB=0`, at none of 4 with `ADB_USB=0`.
+    ///
+    /// The switch is read by the helper only, and only when it starts: any adb
+    /// command starts one if none is running, so it is set for all of them.
+    /// A helper started by somebody else is left as it is, and so is a value
+    /// already set. The cost: a helper andross started does not see a phone
+    /// on USB; `adb kill-server`, and the next adb command of one's own starts
+    /// one that does.
+    public static let adbLeavesUSBAlone: Void = { setenv("ADB_USB", "0", 0) }()
+
     private static func childEnvironment() -> [String: String] {
+        _ = adbLeavesUSBAlone
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = resolvedPath
+        // Said again here: the line above changes this process's environment,
+        // and what Foundation hands back may be an earlier reading of it.
+        if env["ADB_USB"] == nil { env["ADB_USB"] = "0" }
         return env
     }
 
