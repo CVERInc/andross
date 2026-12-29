@@ -1,0 +1,378 @@
+import AppKit
+import SwiftUI
+import Carbon.HIToolbox
+import AndrossCore
+
+/// Typing into the phone with the Mac's own input method.
+///
+/// The phone hears keys, not text: the key monitor in ScreenAppView reads each
+/// one before any input method has composed anything, which is right for
+/// plain letters and useless for Chinese or Japanese. So when the Mac's
+/// current input source is one that composes, the first key opens this
+/// instead — an ordinary Mac text field laid over the phone's screen. The
+/// input method composes into it, and Return puts the finished text on the
+/// phone in one piece.
+///
+/// AppKit all the way down, not SwiftUI: the phone's screen is covered by an
+/// NSView that takes every click, and anything SwiftUI draws over that view
+/// is seen but not clicked.
+@MainActor
+final class Composer: NSObject, NSTextViewDelegate {
+    static let shared = Composer()
+
+    private(set) var isOpen = false
+    /// Where the finished text goes. Set by the screen while it is streaming.
+    var send: ((String) -> Void)?
+    fileprivate weak var host: ComposerHostView?
+
+    /// Text the field held when the window was hidden or minimised, or the
+    /// stream stopped, with the field open. It is back in the field the next
+    /// time it opens. Leaving on purpose drops it (`forget`): it was written
+    /// for one place on the phone, and nothing here knows which.
+    private var draft = ""
+    /// The key that closed the field, until it is let go. Held a moment too
+    /// long, Return would otherwise go on as Enter on the phone, which in a
+    /// chat sends the message, and Esc as Back.
+    private var closedBy: UInt16?
+    /// The field's own, emptied when it closes: the window's would carry
+    /// steps from a text that has been sent into the next one.
+    private let undo = UndoManager()
+
+    /// Whether the Mac's current input source composes — pinyin, zhuyin, kana —
+    /// as opposed to a layout whose keys are the letters printed on them.
+    ///
+    /// Two marks, both the system's own: it is not a keyboard layout, and it
+    /// cannot type ASCII. Either alone is wrong. Russian, Greek, Thai cannot
+    /// type ASCII and compose nothing; the Roman mode of the Japanese input
+    /// method is not a layout and types plain letters. Not covered: an input
+    /// method that composes and can type ASCII, as Vietnamese Telex does.
+    /// Its keys go to the phone as they are, as they did before.
+    static func inputSourceComposes() -> Bool {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let ascii = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable),
+              let type = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
+        else { return false }
+        let isLayout = CFEqual(Unmanaged<CFString>.fromOpaque(type).takeUnretainedValue(), kTISTypeKeyboardLayout)
+        let typesASCII = CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(ascii).takeUnretainedValue())
+        return !isLayout && !typesASCII
+    }
+
+    /// Opens the field, gives it the keyboard, and hands it the key that
+    /// caused this, so that key is the first one composed.
+    ///
+    /// The input context is activated by hand first. Becoming first responder
+    /// does not do that in time: without the call the field opened and the
+    /// key was gone — the first letter of every message, found by hand and
+    /// then measured both ways (with the line: "n" is composed; without it:
+    /// the field is empty).
+    func open(with event: NSEvent) -> Bool {
+        guard !isOpen, send != nil, let host, let window = host.window, window.isKeyWindow else { return false }
+        host.isHidden = false
+        host.needsLayout = true
+        guard window.makeFirstResponder(host.textView) else {
+            host.isHidden = true
+            return false
+        }
+        isOpen = true
+        closedBy = nil
+        // Set every time, kept text or none: whatever an input method wrote
+        // into the hidden field after it closed goes with this.
+        host.textView.string = draft
+        host.textView.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
+        draft = ""
+        host.textView.inputContext?.activate()
+        host.textView.keyDown(with: event)
+        return true
+    }
+
+    /// True for the repeats of the key that closed the field. The first key
+    /// pressed afresh ends it.
+    func swallowsRepeat(of event: NSEvent) -> Bool {
+        guard let key = closedBy else { return false }
+        if event.isARepeat, event.keyCode == key { return true }
+        closedBy = nil
+        return false
+    }
+
+    /// Gives the keyboard back to the field if something took it: while the
+    /// field is open every key is meant for it, and one that went elsewhere
+    /// would reach neither the field nor the phone.
+    func refocus() {
+        guard isOpen, let host, let window = host.window, window.firstResponder !== host.textView else { return }
+        window.makeFirstResponder(host.textView)
+        host.textView.inputContext?.activate()   // as in `open`: not done in time otherwise
+    }
+
+    /// Closes the field and keeps its text for the next time: for when it is
+    /// not the user who closed it.
+    func suspend() {
+        shut(keepingText: true)
+    }
+
+    /// Closes the field and drops its text, kept text included: the user is
+    /// going somewhere else on the phone.
+    func forget() {
+        shut(keepingText: false)
+        draft = ""
+    }
+
+    /// Esc: closes the field and drops what was in it.
+    func cancel() {
+        shut(keepingText: false)
+    }
+
+    /// Return, or the arrow button.
+    @objc func commit() {
+        guard isOpen, let host else { return }
+        // Only the button gets here in mid-composition: Return is the input
+        // method's then. What is being composed is taken as it stands.
+        if host.textView.hasMarkedText() {
+            host.textView.unmarkText()
+            host.textView.inputContext?.discardMarkedText()
+        }
+        let text = host.textView.string
+        let deliver = send
+        shut(keepingText: false)
+        if !text.isEmpty { deliver?(text) }
+    }
+
+    private func shut(keepingText: Bool) {
+        guard isOpen else { return }
+        isOpen = false
+        if let event = NSApp.currentEvent, event.type == .keyDown { closedBy = event.keyCode }
+        guard let host else { return }
+        let view = host.textView
+        // What was still being composed is not text yet: it goes, kept or
+        // not. Worked out before the input method is told, while the range
+        // still points at what it was read from.
+        var text = view.string as NSString
+        let marked = view.markedRange()
+        if marked.location != NSNotFound, NSMaxRange(marked) <= text.length {
+            text = text.replacingCharacters(in: marked, with: "") as NSString
+        }
+        draft = keepingText ? text as String : ""
+        view.inputContext?.discardMarkedText()
+        view.unmarkText()
+        view.string = ""
+        undo.removeAllActions()
+        host.isHidden = true
+        if host.window?.firstResponder === view { host.window?.makeFirstResponder(nil) }
+    }
+
+    // MARK: NSTextViewDelegate
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+    /// The input method has first claim on every key. What arrives here is
+    /// what it had no use for, so Return while choosing a candidate chooses
+    /// the candidate and never reaches this.
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        // A key held down sends and cancels once. Without this, Esc held to
+        // drop a composition goes on to drop the whole text, and Return held
+        // to take a candidate goes on to send.
+        let held: Bool = {
+            guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+            return event.isARepeat
+        }()
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                breakLine(in: textView)
+            } else if !held {
+                commit()
+            }
+            return true
+        case #selector(NSResponder.insertLineBreak(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            // The other bindings for a line break. Left to the text view, one
+            // of them puts in a line separator the phone has no use for.
+            breakLine(in: textView)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            if !held { cancel() }
+            return true
+        case #selector(NSResponder.complete(_:)):
+            // Esc can arrive under this name, and so do F5 and Option-Esc,
+            // which ask for a word to be completed: only Esc closes.
+            if !held, let event = NSApp.currentEvent, event.type == .keyDown, event.keyCode == 53,
+               !event.modifierFlags.contains(.option) {
+                cancel()
+            }
+            return true
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)),
+             #selector(NSWindow.selectNextKeyView(_:)), #selector(NSWindow.selectPreviousKeyView(_:)):
+            return true   // nowhere to go: the keyboard stays in the field
+        default:
+            return false
+        }
+    }
+
+    private func breakLine(in textView: NSTextView) {
+        textView.insertText("\n", replacementRange: textView.selectedRange())
+    }
+
+    func textDidChange(_ notification: Notification) {
+        host?.needsLayout = true
+    }
+}
+
+/// The dimmed phone and the field at its foot.
+final class ComposerHostView: NSView {
+    let textView = NSTextView()
+    private let scroll = NSScrollView()
+    private let dim = FillView(.black.withAlphaComponent(0.45))
+    /// A colour of its own and not a material: a material takes its tone from
+    /// the phone behind it, and over a white page it left white text on pale
+    /// grey.
+    private let panel = FillView(NSColor(calibratedWhite: 0.11, alpha: 0.96), radius: 22, squareFoot: true)
+    private let well = FillView(.white.withAlphaComponent(0.1), radius: 18)
+    private let sendButton = NSButton()
+    private let hint = NSTextField(labelWithString: "Return sends this to the phone. Esc cancels.")
+
+    private static let font = NSFont.systemFont(ofSize: 15)
+    private static let maxLines: CGFloat = 6
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        appearance = NSAppearance(named: .darkAqua)
+        // The phone goes dark behind the field: what is typed now is not
+        // going to it yet.
+        addSubview(dim)
+        addSubview(panel)
+        panel.addSubview(well)
+
+        textView.delegate = Composer.shared
+        textView.font = Self.font
+        textView.textColor = .white
+        textView.insertionPointColor = NSColor(calibratedRed: 0x3D / 255, green: 0xDC / 255, blue: 0x84 / 255, alpha: 1)
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.textContainerInset = NSSize(width: 0, height: 0)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.setAccessibilityLabel("Text for the phone")
+
+        scroll.documentView = textView
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.borderType = .noBorder
+        well.addSubview(scroll)
+
+        sendButton.image = NSImage(systemSymbolName: "arrow.up.circle.fill", accessibilityDescription: "Send to the phone")?
+            .withSymbolConfiguration(.init(pointSize: 24, weight: .regular))
+        sendButton.isBordered = false
+        sendButton.imagePosition = .imageOnly
+        sendButton.contentTintColor = textView.insertionPointColor
+        sendButton.target = Composer.shared
+        sendButton.action = #selector(Composer.commit)
+        sendButton.refusesFirstResponder = true
+        panel.addSubview(sendButton)
+
+        hint.font = .systemFont(ofSize: 10)
+        hint.textColor = NSColor.white.withAlphaComponent(0.55)
+        hint.lineBreakMode = .byTruncatingTail
+        panel.addSubview(hint)
+
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    /// The dimmed part takes clicks and sends them nowhere: a stray one should
+    /// neither reach the phone nor lose what was typed. It does make sure the
+    /// field still has the keyboard.
+    override func mouseDown(with event: NSEvent) { Composer.shared.refocus() }
+    override func mouseDragged(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
+    override func rightMouseDown(with event: NSEvent) {}
+    override func scrollWheel(with event: NSEvent) {}
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func layout() {
+        super.layout()
+        let side: CGFloat = 14
+        let button: CGFloat = 30
+        let padX: CGFloat = 12, padY: CGFloat = 8
+        let line = ceil(Self.font.ascender - Self.font.descender + Self.font.leading)
+        let textWidth = max(bounds.width - side * 2 - button - 8 - padX * 2, 40)
+
+        var textHeight = line
+        if let container = textView.textContainer, let manager = textView.layoutManager {
+            container.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+            manager.ensureLayout(for: container)
+            textHeight = max(line, ceil(manager.usedRect(for: container).height))
+        }
+        let shown = min(textHeight, line * Self.maxLines)
+        let wellHeight = shown + padY * 2
+        // The foot of the phone's screen is round: the hint keeps clear of it.
+        let hintHeight: CGFloat = 14, bottom: CGFloat = 22, top: CGFloat = 12, gap: CGFloat = 6
+        let panelHeight = top + wellHeight + gap + hintHeight + bottom
+
+        dim.frame = bounds
+        panel.frame = NSRect(x: 0, y: bounds.height - panelHeight, width: bounds.width, height: panelHeight)
+        // The panel is not flipped: its y runs up from its foot.
+        hint.frame = NSRect(x: side + padX, y: bottom, width: bounds.width - (side + padX) * 2, height: hintHeight)
+        well.frame = NSRect(x: side, y: bottom + hintHeight + gap, width: textWidth + padX * 2, height: wellHeight)
+        scroll.frame = NSRect(x: padX, y: padY, width: textWidth, height: shown)
+        textView.frame.size = NSSize(width: textWidth, height: max(textHeight, shown))
+        sendButton.frame = NSRect(x: well.frame.maxX + 8, y: well.frame.minY + (min(wellHeight, 36) - button) / 2,
+                                  width: button, height: button)
+        textView.scrollRangeToVisible(textView.selectedRange())
+    }
+}
+
+/// A rectangle of one colour, drawn and not given to a layer: under the
+/// SwiftUI host these views are drawn into a layer further up, and a colour
+/// set on their own layer is never shown (measured: the layer kept a clear
+/// background, the text above it drew, the fill did not).
+private final class FillView: NSView {
+    private let color: NSColor
+    private let radius: CGFloat
+    private let squareFoot: Bool
+
+    /// `squareFoot` rounds the upper corners only.
+    init(_ color: NSColor, radius: CGFloat = 0, squareFoot: Bool = false) {
+        self.color = color
+        self.radius = radius
+        self.squareFoot = squareFoot
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override var isOpaque: Bool { false }
+    // A view that is not opaque lets a drag move the window unless it says no.
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        color.setFill()
+        guard radius > 0 else { return bounds.fill(using: .sourceOver) }
+        // Not flipped, so the foot is at y = 0: a shape that runs on below it
+        // has its lower corners cut off by the view's own edge.
+        var shape = bounds
+        if squareFoot { shape.origin.y -= radius; shape.size.height += radius }
+        NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).fill()
+    }
+}
+
+/// Lays the composer over the phone's screen.
+struct ComposerHost: NSViewRepresentable {
+    func makeNSView(context: Context) -> ComposerHostView {
+        let view = ComposerHostView(frame: .zero)
+        Composer.shared.host = view
+        return view
+    }
+
+    func updateNSView(_ view: ComposerHostView, context: Context) {}
+
+    static func dismantleNSView(_ view: ComposerHostView, coordinator: ()) {
+        Composer.shared.suspend()
+    }
+}

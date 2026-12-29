@@ -224,8 +224,8 @@ public enum ScrcpyControl {
 
     /// TYPE_INJECT_TEXT. Truncated at 300 UTF-8 bytes on a UTF-8-safe
     /// boundary — the reference client truncates (not chunks) here too
-    /// (SC_CONTROL_MSG_INJECT_TEXT_MAX_LENGTH), and no single keystroke or
-    /// paste in andross's actual use approaches that length.
+    /// (SC_CONTROL_MSG_INJECT_TEXT_MAX_LENGTH). `textInjection` sends nothing
+    /// that long this way.
     public static func textEvent(_ text: String) -> [UInt8] {
         var utf8 = Array(text.utf8)
         if utf8.count > 300 {
@@ -268,8 +268,35 @@ public enum ScrcpyControl {
     /// So non-ASCII goes over the clipboard with the paste flag set, the same
     /// route scrcpy's own client uses for it. The cost is the phone's clipboard,
     /// which this overwrites; the alternative is text that silently vanishes.
+    ///
+    /// Two more things INJECT_TEXT cannot carry, and the clipboard can: text
+    /// past its 300 bytes, which it would cut short without a word, and a line
+    /// break, which as a key event is the Enter key — in a chat that sends the
+    /// message halfway through.
+    /// A tab stays a key: it moves to the next field.
     public static func textInjection(_ text: String) -> [UInt8] {
-        text.allSatisfy(\.isASCII) ? textEvent(text) : setClipboardEvent(text, paste: true)
+        let keysCanTypeIt = text.utf8.count <= 300
+            && text.unicodeScalars.allSatisfy { $0.isASCII && ($0.value >= 0x20 || $0 == "\t") && $0.value != 0x7F }
+        return keysCanTypeIt ? textEvent(text) : setClipboardEvent(clipboardText(text), paste: true)
+    }
+
+    /// The most text one clipboard message carries: scrcpy's own limit
+    /// (CLIPBOARD_TEXT_MAX_LENGTH, 256 KiB less the 14 bytes around it), on
+    /// both of its ends.
+    public static let clipboardTextLimit = (1 << 18) - 14
+
+    /// `text`, cut at the limit on a character's edge, as the reference
+    /// client cuts it.
+    static func clipboardText(_ text: String) -> String {
+        guard text.utf8.count > clipboardTextLimit else { return text }
+        var kept = String.UnicodeScalarView()
+        var bytes = 0
+        for scalar in text.unicodeScalars {
+            bytes += UTF8.width(scalar)
+            if bytes > clipboardTextLimit { break }
+            kept.append(scalar)
+        }
+        return String(kept)
     }
 
     /// TYPE_BACK_OR_SCREEN_ON — the reference client's Back key path

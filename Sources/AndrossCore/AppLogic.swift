@@ -191,15 +191,18 @@ public enum KeyRoute: Equatable {
 ///
 /// Cmd+V becomes text rather than a KEYCODE_PASTE, so it pastes what is on the
 /// *Mac's* clipboard — the phone's own clipboard is a different thing, and the
-/// one you just copied from is this one.
+/// one you just copied from is this one. The line breaks a copy ends in are
+/// left out: a line copied whole carries one, and on the phone it would be a
+/// break in the field or the Enter key, neither of which was asked for.
 public func routeMacKey(virtualKey: UInt16,
                         characters: String?,
                         commandHeld: Bool,
                         clipboard: String?) -> KeyRoute {
     if commandHeld {
         guard virtualKey == 9 else { return .ignore }   // 9 = V
-        guard let clipboard, !clipboard.isEmpty else { return .ignore }
-        return .text(clipboard)
+        guard var pasted = clipboard?.unicodeScalars[...] else { return .ignore }
+        while let last = pasted.last, last == "\n" || last == "\r" { pasted.removeLast() }
+        return pasted.isEmpty ? .ignore : .text(String(String.UnicodeScalarView(pasted)))
     }
 
     switch virtualKey {
@@ -222,6 +225,23 @@ public func routeMacKey(virtualKey: UInt16,
         return scalar.value >= 0x20 && scalar.value != 0x7F
     }
     return typable.isEmpty ? .ignore : .text(typable)
+}
+
+/// Whether a key pressed at the phone opens the composer instead of going to
+/// the phone as it is.
+///
+/// Only when the Mac's input source composes (pinyin, zhuyin, kana; how that
+/// is told is in `Composer.inputSourceComposes`): with any other source every
+/// key still goes straight to the phone, so a search that answers each
+/// letter, a game, a password field all behave as before. And
+/// only for a key that starts text — space, Return, Delete, the arrows and
+/// Esc mean something to the phone on their own, and with nothing composed
+/// yet the input method has no use for them.
+public func composerOpens(characters: String?, shortcutHeld: Bool, inputSourceComposes: Bool) -> Bool {
+    guard inputSourceComposes, !shortcutHeld,
+          let scalar = characters?.unicodeScalars.first else { return false }
+    // 0xF700–0xF8FF is where AppKit puts the arrows and the function keys.
+    return scalar.value > 0x20 && scalar.value != 0x7F && !(0xF700...0xF8FF).contains(scalar.value)
 }
 
 /// Bezel (points) between the window edge and the embedded screen — the only

@@ -1409,6 +1409,7 @@ final class AppModel: ObservableObject {
 
     func launchApp(_ app: HomeApp) {
         guard let serial = activeSerial else { return }
+        Composer.shared.forget()   // text kept for one app is not for the next
         openedApp = app
         interruptedVisit = nil
         let name = AppCatalog.displayName(for: app.packageName)
@@ -2136,6 +2137,7 @@ private struct ChipBarView: View {
             navKey(icon: "chevron.backward", key: .back, label: "Back")
 
             Button {
+                Composer.shared.forget()
                 withAnimation(.easeOut(duration: 0.15)) { model.activeApp = nil }
             } label: {
                 Image(systemName: "xmark")
@@ -2149,6 +2151,13 @@ private struct ChipBarView: View {
 
     private func navKey(icon: String, key: EmulatorManager.AndroidKey, label: String) -> some View {
         Button {
+            // With the composer open, the first thing these leave is the
+            // composer, and Back goes no further than that. Its text goes
+            // too: after one of these it would land somewhere else.
+            if Composer.shared.isOpen {
+                Composer.shared.forget()
+                if key == .back { return }
+            }
             guard let serial = model.activeSerial else { return }
             Task.detached(priority: .userInitiated) {
                 _ = EmulatorManager.shared.inputKey(serial: serial, key: key)

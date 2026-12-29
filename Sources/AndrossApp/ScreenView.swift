@@ -204,6 +204,9 @@ struct ScreenAppView: View {
                                     }
                                 )
                             )
+                            // Above the touch layer, so that while it is open
+                            // it is what a click lands on.
+                            .overlay(ComposerHost())
                     }
                     .aspectRatio(screenAspect, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: Self.screenCornerRadius, style: .continuous))
@@ -282,10 +285,24 @@ struct ScreenAppView: View {
     /// can be key (KeyWindow): the monitor comes first either way.
     private func startKeyMonitor() {
         guard keyMonitor == nil else { return }
+        let composer = Composer.shared
+        composer.send = { sendText($0) }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let commandHeld = event.modifierFlags
-                .intersection(.deviceIndependentFlagsMask)
-                .contains(.command)
+            // While the composer is open every key is its own: the Mac's
+            // input method needs them all, Return and Esc included.
+            if composer.swallowsRepeat(of: event) { return nil }
+            if composer.isOpen {
+                composer.refocus()
+                return event
+            }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let commandHeld = flags.contains(.command)
+            if composerOpens(characters: event.characters,
+                             shortcutHeld: commandHeld || flags.contains(.control),
+                             inputSourceComposes: Composer.inputSourceComposes()),
+               composer.open(with: event) {
+                return nil   // the composer has it: the key that opens it is the first one composed
+            }
             switch routeMacKey(virtualKey: event.keyCode,
                                characters: event.characters,
                                commandHeld: commandHeld,
@@ -303,6 +320,8 @@ struct ScreenAppView: View {
     }
 
     private func stopKeyMonitor() {
+        Composer.shared.suspend()
+        Composer.shared.send = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
     }
