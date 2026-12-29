@@ -21,10 +21,12 @@ public enum Shell {
     ///
     /// The switch is read by the helper only, and only when it starts: any adb
     /// command starts one if none is running, so it is set for all of them.
-    /// A helper started by somebody else is left as it is, and so is a value
-    /// already set. The cost: a helper andross started does not see a phone
-    /// on USB; `adb kill-server`, and the next adb command of one's own starts
-    /// one that does.
+    /// A helper that is already running is left as it is, whoever started it
+    /// (an earlier andross that crashed, too), and so is a value already set.
+    /// The cost: a helper andross started does not see a phone on USB. Stopping
+    /// it while andross is open does not help: andross runs adb every few
+    /// seconds and starts another. The way round is in the README: quit
+    /// andross, start a helper of one's own, open andross.
     public static let adbLeavesUSBAlone: Void = { setenv("ADB_USB", "0", 0) }()
 
     private static func childEnvironment() -> [String: String] {

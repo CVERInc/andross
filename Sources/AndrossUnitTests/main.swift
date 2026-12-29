@@ -8,6 +8,10 @@ import AndrossCore
 
 var failures = 0
 
+// Whatever the shell that runs this exports, the checks on ADB_USB below start
+// from its not being set.
+unsetenv("ADB_USB")
+
 @MainActor
 func expect(_ condition: Bool, _ label: String,
             file: StaticString = #file, line: UInt = #line) {
@@ -554,15 +558,33 @@ expectEqual(phoneWindowSize(isTablet: false, isLandscape: true), CGSize(width: 8
 expectEqual(phoneWindowSize(isTablet: true, isLandscape: false), CGSize(width: 500, height: 800), "tablet portrait")
 expectEqual(phoneWindowSize(isTablet: true, isLandscape: true), CGSize(width: 800, height: 500), "tablet landscape")
 
-// MARK: scrcpy text injection (INJECT_TEXT vs SET_CLIPBOARD)
+// MARK: what a started program is told
 
-// ASCII rides INJECT_TEXT (type 1): 4-byte length, then the UTF-8 bytes.
 // adb's helper is told to leave USB alone, in what Shell gives a child and in
-// what a child started any other way inherits.
+// what a child started any other way inherits. The variable is taken out of
+// this process at the top of the file, so that a shell that exports it proves
+// nothing either way.
 expectEqual(Shell.run(["/usr/bin/printenv", "ADB_USB"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines), "0",
             "a program started through Shell is told ADB_USB=0")
 expectEqual(getenv("ADB_USB").map { String(cString: $0) }, "0", "and so is this process's own environment")
+do {
+    // As the emulator's adb, the notification feed and scrcpy's server are
+    // started: a Process with no environment of its own.
+    let bare = Process()
+    bare.executableURL = URL(fileURLWithPath: "/usr/bin/printenv")
+    bare.arguments = ["ADB_USB"]
+    let pipe = Pipe()
+    bare.standardOutput = pipe
+    try? bare.run()
+    let said = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    bare.waitUntilExit()
+    expectEqual(said.trimmingCharacters(in: .whitespacesAndNewlines), "0",
+                "a program started with no environment of its own inherits ADB_USB=0")
+}
 
+// MARK: scrcpy text injection (INJECT_TEXT vs SET_CLIPBOARD)
+
+// ASCII rides INJECT_TEXT (type 1): 4-byte length, then the UTF-8 bytes.
 let asciiInjection = ScrcpyControl.textInjection("hi")
 expectEqual(asciiInjection, [1, 0, 0, 0, 2, 0x68, 0x69],
             "textInjection sends ASCII as INJECT_TEXT")
