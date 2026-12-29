@@ -420,9 +420,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// How many openings are waiting on a profile to come forward.
-    private(set) var bringingForward = 0
-
     /// "Go home" and "open this" in the order they were asked for. Sent
     /// separately, a late "go home" lands on the app that was just opened.
     private let phoneCommands = DispatchQueue(label: "net.cver.andross.phone-commands", qos: .userInitiated)
@@ -774,7 +771,7 @@ final class AppModel: ObservableObject {
                     EmulatorManager.AndroidUser(
                         userId: $0.userId,
                         name: profileName(userId: $0.userId, androidName: $0.name, given: given["\(phone)/\($0.userId)"]),
-                        isRunning: $0.isRunning, isProfile: $0.isProfile)
+                        isRunning: $0.isRunning)
                 }
                 currentId = manager.currentUserId(serial: serial)
                 apps = AndrossCore.homeApps(users: users) { userId in
@@ -838,26 +835,17 @@ final class AppModel: ObservableObject {
                     self.forgetProfileNames(phone: self.activeDeviceName, userId: user.userId)
                     self.refreshIdentities()
                     self.log("Profile [\(name)] is ready. Add an app to it to get a copy with its own login.")
-                    if !user.isProfile, !UserDefaults.standard.bool(forKey: "saidProfilesTakeTurns") {
-                        // The one time this limit is explained. After this the
-                        // Profiles page marks such a profile "takes turns".
-                        UserDefaults.standard.set(true, forKey: "saidProfilesTakeTurns")
-                        let alert = NSAlert()
-                        alert.messageText = "“\(name)” takes turns with the others"
-                        alert.informativeText = "Android runs one extra profile beside the first. Any further one, like this, comes forward when you open one of its apps, and that takes a few seconds. While it is in front, apps in the other profiles wait."
-                        alert.addButton(withTitle: "OK")
-                        alert.runModal()
-                    }
                 }
             } else {
-                let limit = EmulatorManager.shared.maxProfiles(serial: serial)
                 await MainActor.run {
                     self.log("Couldn't add profile [\(name)].")
                     // Said where it was asked for: the log is three taps away.
                     let alert = NSAlert()
                     alert.messageText = "“\(name)” couldn't be added"
-                    if let limit, self.identities.count >= limit {
-                        alert.informativeText = "Android holds \(limit) profiles, and all \(limit) are in use. Erase one to add another."
+                    if self.identities.count >= 2 {
+                        // The page offers no second one; this is for a phone
+                        // whose list had not caught up.
+                        alert.informativeText = "Android runs one profile beside the first, and this phone has it."
                     } else {
                         alert.informativeText = "Android didn't accept it. Settings → Advanced → Activity has the details."
                     }
@@ -973,7 +961,7 @@ final class AppModel: ObservableObject {
         let count = activeApps.filter { $0.userId == id }.count
         alert.messageText = "Erase “\(name)” and everything in it?"
         alert.informativeText = (count == 0 ? "This profile" : count == 1 ? "Its app, with its login and everything in it," : "Its \(count) apps, with their logins and everything in them,")
-            + " will be erased. The other profiles keep theirs. This can't be undone."
+            + " will be erased. The other profile keeps its own. This can't be undone."
         alert.alertStyle = .critical
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Erase Profile").hasDestructiveAction = true
@@ -1125,18 +1113,9 @@ final class AppModel: ObservableObject {
         let appName = AppCatalog.displayName(for: app.packageName)
         bootPhone(name, caption: "Opening \(appName)…", work: { serial in
             let manager = EmulatorManager.shared
-            // Android that has only just come up may not list its profiles
-            // yet. Without the list there is no telling which one has to be in
-            // front, and guessing wrong waits on a switch that cannot happen.
-            var users = manager.listUsers(serial: serial)
-            for _ in 0..<10 where users.isEmpty {
-                Thread.sleep(forTimeInterval: 0.5)
-                users = manager.listUsers(serial: serial)
-            }
-            let inFront = users.isEmpty
-                || manager.bringForward(serial: serial, userId: profileInFront(for: app.userId, users: users))
-            return inFront
-                && manager.launchUntilForeground(serial: serial, packageName: app.packageName, userId: app.userId)
+            // Android that has just been turned on has its first user in
+            // front (seen once, on Android 14, with another in front before).
+            return manager.launchUntilForeground(serial: serial, packageName: app.packageName, userId: app.userId)
         }, finish: { _, launched in
             if !launched {
                 self.log("\(appName) didn't open — click it again.")
@@ -1409,37 +1388,31 @@ final class AppModel: ObservableObject {
 
     func launchApp(_ app: HomeApp) {
         guard let serial = activeSerial else { return }
+        let name = AppCatalog.displayName(for: app.packageName)
+        // Both of the phone's profiles show on the first user's screen. If
+        // another Android user is in front, made and gone to in Android
+        // itself, an app opened now would open for nobody. andross does not
+        // move Android's users about: asked for while another change of user
+        // was under way, Android took two minutes to refuse, or said yes and
+        // ended somewhere else (measured). It says what is in the way.
+        guard activeIdentityId == 0 else {
+            log("Couldn't open \(name): another Android user is in front.")
+            let alert = NSAlert()
+            alert.messageText = "Another Android user is in front"
+            alert.informativeText = "Apps open on the screen of the phone's first user. Go back to that user in Android, or turn Android off and on again, then open \(name)."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            refreshIdentities()   // which user is in front is read every few seconds; read it now
+            return
+        }
         Composer.shared.forget()   // text kept for one app is not for the next
         openedApp = app
         interruptedVisit = nil
-        let name = AppCatalog.displayName(for: app.packageName)
         log("Opening \(name)…")
-        // Nobody switches profiles: opening an app brings its profile forward.
-        // Without the list of profiles there is no telling which one has to
-        // be in front; guessing could wait on a switch that cannot happen.
-        let front = identities.isEmpty ? activeIdentityId : profileInFront(for: app.userId, users: identities)
-        let wasInFront = front == activeIdentityId
-        // While profiles change places the phone shows the other one's home
-        // screen for a moment, which is not the person leaving the app.
-        if !wasInFront { bringingForward += 1 }
         phoneCommands.async {
-            let manager = EmulatorManager.shared
-            let ok: Bool
-            if wasInFront {
-                ok = manager.launchApp(serial: serial, packageName: app.packageName, userId: app.userId)
-            } else {
-                // Asked again until it is the one in front: an app opened while
-                // the switch is still under way opens for nobody.
-                ok = manager.bringForward(serial: serial, userId: front)
-                    && manager.launchUntilForeground(serial: serial, packageName: app.packageName,
-                                                     userId: app.userId, attempts: 4, settleSeconds: 1.5)
-            }
+            let ok = EmulatorManager.shared.launchApp(serial: serial, packageName: app.packageName, userId: app.userId)
             Task { @MainActor in
                 if !ok { self.log("Couldn't open \(name).") }
-                if !wasInFront {
-                    self.bringingForward -= 1
-                    self.refreshIdentities()
-                }
             }
         }
         // With no separate emulator window, follow the app onto the screen.
@@ -1493,8 +1466,7 @@ final class AppModel: ObservableObject {
             }
             guard let installed else { return }
 
-            let launched = manager.bringForward(serial: serial, userId: 0)
-                && manager.launchUntilForeground(serial: serial, packageName: installed, userId: 0)
+            let launched = manager.launchUntilForeground(serial: serial, packageName: installed, userId: 0)
             await MainActor.run {
                 guard launched else {
                     self.log("\(AppCatalog.displayName(for: installed)) didn't open — click it to try again.")
@@ -3428,6 +3400,15 @@ struct ProfilesAppView: View {
                     row(user)
                 }
 
+                if model.identities.count >= 2 {
+                    // Android runs one profile beside the first, and andross
+                    // makes no other kind.
+                    Text("A phone has two profiles. Another phone has its own: Settings → Advanced → Phones.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.slateTextDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 6)
+                } else {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Add a profile")
                         .font(.caption).bold()
@@ -3444,6 +3425,7 @@ struct ProfilesAppView: View {
                     }
                 }
                 .padding(.top, 6)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3502,9 +3484,7 @@ struct ProfilesAppView: View {
 
     private func summary(of user: EmulatorManager.AndroidUser) -> String {
         let count = model.activeApps.filter { $0.userId == user.userId }.count
-        let apps = count == 0 ? "No apps yet" : count == 1 ? "1 app" : "\(count) apps"
-        // Only the first and the one beside it are always there.
-        return user.userId == 0 || user.isProfile ? apps : "\(apps) · takes turns"
+        return count == 0 ? "No apps yet" : count == 1 ? "1 app" : "\(count) apps"
     }
 
     private func row(_ user: EmulatorManager.AndroidUser) -> some View {

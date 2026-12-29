@@ -64,6 +64,13 @@ public enum AndrossParse {
         return list
     }
 
+    /// The profiles andross works with, out of `pm list users`: the first, and
+    /// what runs alongside it. A separate Android user, one in front at a
+    /// time, is not one of them.
+    public static func profiles(from output: String) -> [(userId: Int, name: String, isRunning: Bool)] {
+        users(from: output).filter { $0.userId == 0 || $0.isProfile }.map { ($0.userId, $0.name, $0.isRunning) }
+    }
+
     /// Parse `pm create-user <name>` output into the new user id.
     /// Success output: `Success: created user id 10`.
     public static func createdUserId(from output: String) -> Int? {
@@ -138,12 +145,6 @@ public enum AndrossParse {
     /// Parse `getprop sys.boot_completed` output ("1" when fully booted).
     public static func bootCompleted(from output: String) -> Bool {
         output.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
-    }
-
-    /// `Maximum supported users: 4`
-    public static func maxUsers(from output: String) -> Int? {
-        guard let match = output.range(of: #"users: \d+"#, options: .regularExpression) else { return nil }
-        return Int(output[match].dropFirst("users: ".count))
     }
 
     /// The focus line of the phone's own screen, out of the `Display:` and

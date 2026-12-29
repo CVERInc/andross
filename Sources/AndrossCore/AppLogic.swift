@@ -110,12 +110,6 @@ public func profileName(userId: Int, androidName: String, given: String?) -> Str
     return userId == 0 ? "Personal" : androidName
 }
 
-/// The profile that has to be in front on the phone for an app of `userId`
-/// to open: a profile that runs beside the first shows on the first's screen.
-public func profileInFront(for userId: Int, users: [EmulatorManager.AndroidUser]) -> Int {
-    users.first { $0.userId == userId }?.isProfile == true ? 0 : userId
-}
-
 /// Apps another profile has and this one doesn't: what "+" can offer.
 public func appsToAdd(to userId: Int, apps: [HomeApp]) -> [String] {
     let mine = Set(apps.filter { $0.userId == userId }.map(\.packageName))

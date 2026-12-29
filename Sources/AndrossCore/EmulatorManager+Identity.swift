@@ -2,14 +2,17 @@ import Foundation
 
 // MARK: - Identity (user profile) sandboxes & packages
 //
-// An identity is an Android user, in one of two shapes:
+// A phone has two: the first profile, and one that lives alongside it
+// (Android's "work profile" type). Both run at once, on one home screen, with
+// separate app data, photos and contacts. Android allows one such per phone,
+// and andross makes no other kind.
 //
-//   profile   — lives alongside the owner (Android's "work profile" type). Both
-//               run at once, on one home screen, with separate app data, photos
-//               and contacts. Android allows one per phone.
-//   full user — a separate session behind `am switch-user`; one in front at a
-//               time. What every identity was before, and what any beyond the
-//               first profile still is.
+// Android has another kind, a separate user behind `am switch-user`, one in
+// front at a time. andross made those too until 2026-12-29 and no longer
+// does: it had to know at every moment which one was in front. One that is
+// on a phone all the same is not listed, and nothing of it is touched.
+// andross never changes which user is in front; it only reads which is
+// (`currentUserId`), to say so when it is not the first.
 //
 // All commands are pinned to an explicit device serial.
 
@@ -19,63 +22,40 @@ extension EmulatorManager {
         public let userId: Int
         public let name: String
         public let isRunning: Bool
-        /// Runs alongside the owner rather than being switched to.
-        public let isProfile: Bool
 
-        public init(userId: Int, name: String, isRunning: Bool, isProfile: Bool = false) {
+        public init(userId: Int, name: String, isRunning: Bool) {
             self.userId = userId
             self.name = name
             self.isRunning = isRunning
-            self.isProfile = isProfile
         }
     }
 
-    /// Retrieve all user profile identities from the given device.
+    /// The phone's profiles: the first, and what runs alongside it.
     public func listUsers(serial: String) -> [AndroidUser] {
         let result = adb(serial, ["shell", "pm", "list", "users"])
         guard result.ok else { return [] }
-        return AndrossParse.users(from: result.stdout).map {
-            AndroidUser(userId: $0.userId, name: $0.name, isRunning: $0.isRunning, isProfile: $0.isProfile)
+        return AndrossParse.profiles(from: result.stdout).map {
+            AndroidUser(userId: $0.userId, name: $0.name, isRunning: $0.isRunning)
         }
     }
 
-    /// The user id whose UI is currently in the foreground.
+    /// The Android user whose screen is in front: 0, unless somebody made
+    /// another in Android itself and went to it.
     public func currentUserId(serial: String) -> Int {
         let result = adb(serial, ["shell", "am", "get-current-user"])
         guard result.ok else { return 0 }
         return Int(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
     }
 
-    /// Create a new identity: a profile alongside the owner when the phone still
-    /// has room for one, otherwise a full user to switch to.
+    /// Make the profile that runs alongside the first. Android has room for
+    /// one; nil when it says no, which it does when the phone has one.
     @discardableResult
     public func createUser(serial: String, name: String) -> AndroidUser? {
-        let shapes: [(isProfile: Bool, options: [String])] = [
-            (true, ["--profileOf", "0", "--user-type", "android.os.usertype.profile.MANAGED"]),
-            (false, []),
-        ]
-        for shape in shapes {
-            let result = adb(serial, ["shell", "pm", "create-user"] + shape.options + [Shell.quoted(name)])
-            guard result.ok,
-                  let userId = AndrossParse.createdUserId(from: result.stdout) else { continue }
-            let started = adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"]).ok
-            return AndroidUser(userId: userId, name: name, isRunning: started, isProfile: shape.isProfile)
-        }
-        return nil
-    }
-
-    /// Switch the foreground UI to the specified identity.
-    @discardableResult
-    public func switchUser(serial: String, id: Int) -> Bool {
-        adb(serial, ["shell", "am", "switch-user", "\(id)"]).ok
-    }
-
-    /// How many profiles this Android will hold, from `pm get-max-users`
-    /// ("Maximum supported users: 4").
-    public func maxProfiles(serial: String) -> Int? {
-        let result = adb(serial, ["shell", "pm", "get-max-users"])
-        guard result.ok else { return nil }
-        return AndrossParse.maxUsers(from: result.stdout)
+        let result = adb(serial, ["shell", "pm", "create-user", "--profileOf", "0",
+                                  "--user-type", "android.os.usertype.profile.MANAGED", Shell.quoted(name)])
+        guard result.ok, let userId = AndrossParse.createdUserId(from: result.stdout) else { return nil }
+        let started = adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"]).ok
+        return AndroidUser(userId: userId, name: name, isRunning: started)
     }
 
     /// Turns off Android's "… pasted from your clipboard" line, which is its
@@ -84,11 +64,9 @@ extension EmulatorManager {
     /// and Android says so every time: once for each message typed with the
     /// Mac's input method.
     ///
-    /// For the first profile only. That is the clipboard the text is put on;
-    /// a profile that runs alongside the first follows the first one's
-    /// setting (measured); and one that takes turns does not get the text at
-    /// all (finding 42), so turning its notice off would cost it the warning
-    /// and give nothing back.
+    /// For the first profile only. That is the clipboard the text is put on,
+    /// and a profile that runs alongside the first follows the first one's
+    /// setting (measured).
     ///
     /// The cost: Android is also silent about clipboard reads andross has no
     /// part in, and stays so after andross has quit. Turned on again by hand,
@@ -100,56 +78,11 @@ extension EmulatorManager {
                      "clipboard_show_access_notifications", "0"], timeout: 5).ok
     }
 
-    /// Put a profile in front. `-w` asks Android to answer only once the
-    /// switch is done; the loop after it covers an Android that answers early.
-    /// Even so, callers open the app until it is seen in front: an app opened
-    /// while profiles are still changing places opens for nobody. Measured at
-    /// about 5 s for a profile that had never been in front, 1 s for one that had.
-    @discardableResult
-    public func bringForward(serial: String, userId: Int, timeout: TimeInterval = 20) -> Bool {
-        if currentUserId(serial: serial) == userId { return true }
-        adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"])
-        // A profile nobody walked through Android's welcome screens counts as
-        // not set up, and Android then ignores the Home key in it: the app
-        // could never be left, and an app left in front takes itself as read.
-        // andross's profiles hold apps; there is nothing to set up.
-        if userId != 0 {
-            adb(serial, ["shell", "settings", "put", "--user", "\(userId)", "secure", "user_setup_complete", "1"])
-            // The first profile has no lock screen on these phones; a new one
-            // gets one, and it comes up at every switch, in front of the app
-            // that was asked for. Make them alike.
-            adb(serial, ["shell", "locksettings", "set-disabled", "--user", "\(userId)", "true"])
-        }
-        guard adb(serial, ["shell", "am", "switch-user", "-w", "\(userId)"]).ok
-                || switchUser(serial: serial, id: userId) else { return false }
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if currentUserId(serial: serial) == userId {
-                adb(serial, ["shell", "wm", "dismiss-keyguard"])
-                return true
-            }
-            Thread.sleep(forTimeInterval: 0.4)
-        }
-        return false
-    }
-
-    /// Remove the specified identity sandbox and its data.
-    ///
-    /// Android refuses to remove the foreground user, so if the target is
-    /// currently in front we switch back to the owner first and wait for the
-    /// switch to land (freshly-provisioned identities can take a while).
+    /// Erase a profile and everything in it. A profile alongside the first is
+    /// never the one in front, so there is nothing to move out of the way.
     @discardableResult
     public func deleteUser(serial: String, id: Int) -> Bool {
-        guard id != 0 else { return false } // user 0 is the system owner
-
-        if currentUserId(serial: serial) == id {
-            let deadline = Date().addingTimeInterval(120)
-            while Date() < deadline, currentUserId(serial: serial) != 0 {
-                adb(serial, ["shell", "am", "switch-user", "0"])
-                Thread.sleep(forTimeInterval: 2)
-            }
-            guard currentUserId(serial: serial) == 0 else { return false }
-        }
+        guard id != 0 else { return false } // Android keeps its first profile
         return adb(serial, ["shell", "pm", "remove-user", "\(id)"]).ok
     }
 
