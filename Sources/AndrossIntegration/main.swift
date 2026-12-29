@@ -92,11 +92,13 @@ if let attached = env["ANDROSS_IT_SERIAL"] {
     }
     if let name = env["ANDROSS_IT_AVD"], env["ANDROSS_IT_MAKE"] == "1" {
         if !manager.phoneNameTaken(name) {
-            // From here on it is ours to clear away, half made or whole.
-            madeByUs = name
-            guard await manager.createAVD(name: name, displayName: name, profile: .phonePortrait, onProgress: { _, _ in }),
-                  FileManager.default.createFile(atPath: madeMark(name), contents: nil) else {
+            // Ours to clear away only once it is known to be ours: made here.
+            guard await manager.createAVD(name: name, displayName: name, profile: .phonePortrait, onProgress: { _, _ in }) else {
                 fail("could not make the phone \(name)")
+            }
+            madeByUs = name
+            guard FileManager.default.createFile(atPath: madeMark(name), contents: nil) else {
+                fail("could not mark the phone \(name) as made here")
             }
             avds = manager.listAVDs()
             pass("made the throwaway phone \(name)")
@@ -143,7 +145,9 @@ pass("listUsers: \(usersBefore.map { "\($0.userId):\($0.name)" }.joined(separato
 }
 // The names this program gives, and no others: what an earlier run left.
 let profileName = "andross it's 工作", thirdName = "andross it three", strayName = "andross it stray"
-for leftover in everyUser() where leftover.userId != 0 && [profileName, thirdName, strayName].contains(leftover.name) {
+// "andross it two" is what this program called its second user before 2026-12-29.
+for leftover in everyUser() where leftover.userId != 0
+    && [profileName, thirdName, strayName, "andross it two"].contains(leftover.name) {
     shell(serial, "pm remove-user \(leftover.userId)")
     print("… removed leftover Android user \(leftover.userId) from an earlier run")
 }

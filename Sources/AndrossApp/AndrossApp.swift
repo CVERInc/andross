@@ -406,9 +406,14 @@ final class AppModel: ObservableObject {
             guard activeApp != .screen else { return }
             if islandExpanded { islandExpanded = false }
             screenIsForApp = false
-            if oldValue == .screen { leavePhone() }
+            if oldValue == .screen, !closingUnvisited { leavePhone() }
         }
     }
+
+    /// Set while the phone's page is closed because the app it opened for
+    /// never came up: nobody was at the phone, so there is nothing to take
+    /// home, and the key would land on whatever is in front there.
+    private var closingUnvisited = false
 
     /// Nobody is looking at the phone any more, so take it to its home screen.
     /// An app left in front believes it is being read, and stays silent.
@@ -727,7 +732,7 @@ final class AppModel: ObservableObject {
             let avdSizeStr = humanBytes(avdSize)
             let tempSizeStr = humanBytes(tempSize)
             
-            // 4. Query third-party packages of the active identity if an emulator is running
+            // 4. The first profile's third-party packages, if a phone is on
             var statsList: [EmulatorManager.AppStorageStats] = []
             let serial = await MainActor.run { self.activeSerial }
 
@@ -838,6 +843,8 @@ final class AppModel: ObservableObject {
                 await MainActor.run {
                     self.log("Couldn't add profile [\(name)].")
                     self.refreshIdentities()
+                }
+                await self.askOutsideJobs {
                     // Said where it was asked for: the log is three taps away.
                     let alert = NSAlert()
                     alert.messageText = "“\(name)” couldn't be added"
@@ -1390,6 +1397,9 @@ final class AppModel: ObservableObject {
         openedApp = app
         interruptedVisit = nil
         log("Opening \(name)…")
+        // How the phone's page stood before this, to put it back if the app
+        // cannot be opened.
+        let pageWasUp = activeApp == .screen, pageWasForApp = screenIsForApp
         phoneCommands.async {
             let manager = EmulatorManager.shared
             // Both of the phone's profiles show on the first user's screen.
@@ -1402,11 +1412,18 @@ final class AppModel: ObservableObject {
             guard manager.currentUserId(serial: serial) == 0 else {
                 Task { @MainActor in
                     // The page that follows the app onto the screen opened
-                    // meanwhile; there is no app on it to follow.
+                    // meanwhile; there is no app on it to follow. Somebody who
+                    // was at the phone already stays there, as they were.
                     if self.openedApp == app {
                         self.interruptedVisit = nil
                         if self.activeApp == .screen, self.screenIsForApp {
-                            withAnimation(.easeOut(duration: 0.15)) { self.activeApp = nil }
+                            if pageWasUp {
+                                self.screenIsForApp = pageWasForApp
+                            } else {
+                                self.closingUnvisited = true
+                                withAnimation(.easeOut(duration: 0.15)) { self.activeApp = nil }
+                                self.closingUnvisited = false
+                            }
                         }
                     }
                     await self.sayAnotherUserIsInFront(opening: name)
