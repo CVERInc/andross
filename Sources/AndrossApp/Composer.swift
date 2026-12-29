@@ -480,12 +480,20 @@ private final class ActionButton: NSView {
         label.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
     }
 
-    override func mouseDown(with event: NSEvent) { pressed = true }
-    override func mouseDragged(with event: NSEvent) {
-        pressed = bounds.contains(convert(event.locationInWindow, from: nil))
+    /// A button is its shape and not the rectangle round it: beside a
+    /// capsule's round end is the panel, where a click changes nothing.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let superview else { return nil }
+        return isHidden || !covers(convert(point, from: superview)) ? nil : self
     }
+
+    private func covers(_ point: NSPoint) -> Bool { corners.path(in: bounds).contains(point) }
+    private func covers(_ event: NSEvent) -> Bool { covers(convert(event.locationInWindow, from: nil)) }
+
+    override func mouseDown(with event: NSEvent) { pressed = true }
+    override func mouseDragged(with event: NSEvent) { pressed = covers(event) }
     override func mouseUp(with event: NSEvent) {
-        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        let inside = covers(event)
         pressed = false
         if inside { action() }
     }
