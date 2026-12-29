@@ -65,6 +65,16 @@ launch macOS may warn it is unsigned — right-click → Open.
 * **Play Store** (dock) — get more apps. A phone that has no Play Store, made
   by an earlier andross or by hand, opens the store it has instead, or asks
   for an `.apk` file.
+* **Typing** — the Mac's keyboard types into the phone. With an input method
+  that composes (Chinese, Japanese), a text field opens over the phone's
+  keyboard: compose there, Return sends it to the phone, Esc cancels. That text
+  goes in over the phone's clipboard, so andross turns off Android's "pasted
+  from your clipboard" notice ("Show clipboard access", among Android's privacy
+  settings). With it off, Android is also silent when any other app reads the
+  clipboard. It stays off until you turn it on in Android, and andross turns it
+  off again the next time it shows the phone's screen and uses the clipboard.
+  In a profile the Profiles page marks "takes turns", such text does not arrive
+  yet.
 * **Settings** (dock) — show the phone's notifications on the Mac, open andross at
   login, and see the
   space phones take. **Advanced** holds the rest: the phones themselves (add,

@@ -78,6 +78,28 @@ extension EmulatorManager {
         return AndrossParse.maxUsers(from: result.stdout)
     }
 
+    /// Turns off Android's "… pasted from your clipboard" line, which is its
+    /// "Show clipboard access" switch under Privacy. Text that is more than
+    /// keys can type goes in over the clipboard (`ScrcpyControl.textInjection`),
+    /// and Android says so every time: once for each message typed with the
+    /// Mac's input method.
+    ///
+    /// For the first profile only. That is the clipboard the text is put on;
+    /// a profile that runs alongside the first follows the first one's
+    /// setting (measured); and one that takes turns does not get the text at
+    /// all (finding 42), so turning its notice off would cost it the warning
+    /// and give nothing back.
+    ///
+    /// The cost: Android is also silent about clipboard reads andross has no
+    /// part in, and stays so after andross has quit. Turned on again by hand,
+    /// it is off again the next time the phone's screen is shown and andross
+    /// uses the clipboard.
+    @discardableResult
+    public func quietPasteNotice(serial: String) -> Bool {
+        adb(serial, ["shell", "settings", "put", "--user", "0", "secure",
+                     "clipboard_show_access_notifications", "0"], timeout: 5).ok
+    }
+
     /// Put a profile in front. `-w` asks Android to answer only once the
     /// switch is done; the loop after it covers an Android that answers early.
     /// Even so, callers open the app until it is seen in front: an app opened

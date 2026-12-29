@@ -53,6 +53,8 @@ private struct ScreenInteraction: NSViewRepresentable {
                 window?.performDrag(with: event)
                 return
             }
+            // The rest of a double click that closed the text field.
+            if Composer.shared.swallowsClick(event) { return }
             window?.makeFirstResponder(self)
             tracking = true
             onDown?(convert(event.locationInWindow, from: nil), bounds.size)
@@ -148,6 +150,7 @@ struct ScreenAppView: View {
     @State private var isStreaming = false
     @State private var posterImage: NSImage?
     @State private var keyMonitor: Any?
+    @State private var pasteNoticeQuieted = false
     /// Where the scroll gesture's finger currently rests, or nil when it's lifted.
     @State private var scrollFinger: CGPoint?
     @State private var scrollLift: DispatchWorkItem?
@@ -159,6 +162,8 @@ struct ScreenAppView: View {
     /// squared-off sticker on a very round slab.
     private static let windowCornerRadius: CGFloat = 55
     private static let screenCornerRadius: CGFloat = windowCornerRadius - embeddedScreenBezel
+    /// Half the width of the hairline round the screen.
+    private static let composerOutset: CGFloat = 0.5
 
     /// Falls back to the window's own aspect until scrcpy reports the real one,
     /// which keeps the first frames from being squeezed through a stale shape.
@@ -204,15 +209,30 @@ struct ScreenAppView: View {
                                     }
                                 )
                             )
-                            // Above the touch layer, so that while it is open
-                            // it is what a click lands on.
-                            .overlay(ComposerHost())
                     }
                     .aspectRatio(screenAspect, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: Self.screenCornerRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: Self.screenCornerRadius, style: .continuous)
                             .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                    )
+                    // Above the touch layer, so that while it is open it is
+                    // what a click lands on, and above the screen's hairline
+                    // too: under it, the line ran bright along the dark panel's
+                    // edge and round its corners, and read as a gap. Half a
+                    // point wider than the screen all round, which is the
+                    // half of the hairline that lies outside it: cut to the
+                    // screen's own shape, the two soft edges fell on the same
+                    // pixels and the phone showed between them in the corners.
+                    .overlay(
+                        // Cut first and widened after: the other way round
+                        // the cut is made at the screen's own size, with a
+                        // rounder corner, and shows more of the phone.
+                        ComposerHost(screenCorner: Self.screenCornerRadius, outset: Self.composerOutset)
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: Self.screenCornerRadius + Self.composerOutset, style: .continuous
+                            ))
+                            .padding(-Self.composerOutset)
                     )
                 } else if let posterImage {
                     // Degraded fallback: scrcpy failed to start (bad/missing
@@ -301,6 +321,7 @@ struct ScreenAppView: View {
                              shortcutHeld: commandHeld || flags.contains(.control),
                              inputSourceComposes: Composer.inputSourceComposes()),
                composer.open(with: event) {
+                quietPasteNoticeOnce()   // well before Return, which is when it matters
                 return nil   // the composer has it: the key that opens it is the first one composed
             }
             switch routeMacKey(virtualKey: event.keyCode,
@@ -417,7 +438,28 @@ struct ScreenAppView: View {
 
     private func sendText(_ text: String) {
         guard let client else { return }
+        // ⌘V of Chinese gets here without the field having opened. The call
+        // does not wait, so the first such paste may still show the notice.
+        if ScrcpyControl.goesOverClipboard(text) { quietPasteNoticeOnce() }
         client.sendText(text)
+    }
+
+    /// Turns off Android's paste notice once for each showing of the screen,
+    /// and only when andross is about to use the phone's clipboard itself:
+    /// somebody who types plain letters keeps Android's setting as it was.
+    /// On its own task, so that a slow adb holds up neither the picture nor
+    /// the text; tried again next time if it is refused.
+    private func quietPasteNoticeOnce() {
+        guard !pasteNoticeQuieted, let serial = model.activeSerial else { return }
+        pasteNoticeQuieted = true
+        Task { @MainActor in
+            let done = await Task.detached(priority: .utility) {
+                EmulatorManager.shared.quietPasteNotice(serial: serial)
+            }.value
+            guard !done else { return }
+            NSLog("[Andross] Android's paste notice could not be turned off")
+            pasteNoticeQuieted = false
+        }
     }
 
     private func sendKeycode(_ keycode: Int) {
@@ -441,6 +483,7 @@ struct ScreenAppView: View {
         model.streamAspect = nil
         devicePixels = .zero
         displayView.reset()
+        pasteNoticeQuieted = false
 
         let launcher = await Task.detached(priority: .userInitiated) {
             EmulatorManager.shared.defaultLauncherPackage(serial: serial)

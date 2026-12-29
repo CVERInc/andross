@@ -275,9 +275,14 @@ public enum ScrcpyControl {
     /// message halfway through.
     /// A tab stays a key: it moves to the next field.
     public static func textInjection(_ text: String) -> [UInt8] {
-        let keysCanTypeIt = text.utf8.count <= 300
-            && text.unicodeScalars.allSatisfy { $0.isASCII && ($0.value >= 0x20 || $0 == "\t") && $0.value != 0x7F }
-        return keysCanTypeIt ? textEvent(text) : setClipboardEvent(clipboardText(text), paste: true)
+        goesOverClipboard(text) ? setClipboardEvent(clipboardText(text), paste: true) : textEvent(text)
+    }
+
+    /// Whether `text` is more than keys can type, and so replaces the phone's
+    /// clipboard on its way in.
+    public static func goesOverClipboard(_ text: String) -> Bool {
+        text.utf8.count > 300
+            || !text.unicodeScalars.allSatisfy { $0.isASCII && ($0.value >= 0x20 || $0 == "\t") && $0.value != 0x7F }
     }
 
     /// The most text one clipboard message carries: scrcpy's own limit
