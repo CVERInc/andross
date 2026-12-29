@@ -78,21 +78,25 @@ extension EmulatorManager {
         return AndrossParse.maxUsers(from: result.stdout)
     }
 
-    /// Turns off Android's line "… pasted from your clipboard" for one profile.
+    /// Turns off Android's "… pasted from your clipboard" line, which is its
+    /// "Show clipboard access" switch under Privacy. Text that is more than
+    /// keys can type goes in over the clipboard (`ScrcpyControl.textInjection`),
+    /// and Android says so every time: once for each message typed with the
+    /// Mac's input method.
     ///
-    /// Android says it whenever an app reads a clipboard that something else
-    /// filled, and text typed on the Mac in Chinese or Japanese reaches the
-    /// phone by exactly that: andross fills the clipboard and the app in front
-    /// pastes it. So the line came up for every message (5 times of 5 on
-    /// Android 14, none of 2 with this). It is Android's own switch, "Show
-    /// clipboard access" under Privacy, per profile, and it can be turned on
-    /// again there; andross sets it off again the next time the profile's
-    /// screen is shown. The cost is the same line for clipboard reads andross
-    /// has no part in. A profile that runs alongside the first follows the
-    /// first one's setting (measured), so it needs none of its own.
-    public func quietPasteNotice(serial: String, userId: Int) {
-        adb(serial, ["shell", "settings", "put", "--user", "\(userId)", "secure",
-                     "clipboard_show_access_notifications", "0"])
+    /// For the first profile only. That is the clipboard the text is put on;
+    /// a profile that runs alongside the first follows the first one's
+    /// setting (measured); and one that takes turns does not get the text at
+    /// all (finding 42), so turning its notice off would cost it the warning
+    /// and give nothing back.
+    ///
+    /// The cost: Android is also silent about clipboard reads andross has no
+    /// part in, and stays so after andross has quit. Turned on again by hand,
+    /// it is off again the next time andross uses the clipboard.
+    @discardableResult
+    public func quietPasteNotice(serial: String) -> Bool {
+        adb(serial, ["shell", "settings", "put", "--user", "0", "secure",
+                     "clipboard_show_access_notifications", "0"], timeout: 5).ok
     }
 
     /// Put a profile in front. `-w` asks Android to answer only once the
@@ -121,7 +125,6 @@ extension EmulatorManager {
         while Date() < deadline {
             if currentUserId(serial: serial) == userId {
                 adb(serial, ["shell", "wm", "dismiss-keyguard"])
-                quietPasteNotice(serial: serial, userId: userId)
                 return true
             }
             Thread.sleep(forTimeInterval: 0.4)

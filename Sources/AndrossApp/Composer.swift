@@ -34,6 +34,8 @@ final class Composer: NSObject, NSTextViewDelegate {
     /// long, Return would otherwise go on as Enter on the phone, which in a
     /// chat sends the message, and Esc as Back.
     private var closedBy: UInt16?
+    /// A click closed the field, and the same run of clicks may not be over.
+    private var closedByClick = false
     /// The field's own, emptied when it closes: the window's would carry
     /// steps from a text that has been sent into the next one.
     private let undo = UndoManager()
@@ -67,6 +69,7 @@ final class Composer: NSObject, NSTextViewDelegate {
     /// the field is empty).
     func open(with event: NSEvent) -> Bool {
         guard !isOpen, send != nil, let host, let window = host.window, window.isKeyWindow else { return false }
+        closedByClick = false
         host.isHidden = false
         host.needsLayout = true
         guard window.makeFirstResponder(host.textView) else {
@@ -101,6 +104,18 @@ final class Composer: NSObject, NSTextViewDelegate {
         guard isOpen, let host, let window = host.window, window.firstResponder !== host.textView else { return }
         window.makeFirstResponder(host.textView)
         host.textView.inputContext?.activate()   // as in `open`: not done in time otherwise
+    }
+
+    /// A double click on Send, or on the dimmed phone, is one click that closes
+    /// the field and a second that finds the phone under it: on Android's
+    /// keyboard, as likely as not, whose own Enter is down there. So after a
+    /// click has closed the field, the clicks that belong to the same run of
+    /// clicks go nowhere. The mouse's form of `swallowsRepeat`.
+    func swallowsClick(_ event: NSEvent) -> Bool {
+        guard closedByClick else { return false }
+        if event.clickCount > 1 { return true }
+        closedByClick = false
+        return false
     }
 
     /// Closes the field and keeps its text for the next time: for when it is
@@ -140,8 +155,12 @@ final class Composer: NSObject, NSTextViewDelegate {
     private func shut(keepingText: Bool) {
         guard isOpen else { return }
         isOpen = false
-        if let event = NSApp.currentEvent, event.type == .keyDown { closedBy = event.keyCode }
+        if let event = NSApp.currentEvent {
+            if event.type == .keyDown { closedBy = event.keyCode }
+            if event.type == .leftMouseUp || event.type == .leftMouseDown { closedByClick = true }
+        }
         guard let host else { return }
+        host.releasePresses()
         let view = host.textView
         // What was still being composed is not text yet: it goes, kept or
         // not. Worked out before the input method is told, while the range
@@ -224,8 +243,9 @@ final class ComposerHostView: NSView {
     private let dim = FillView(.black.withAlphaComponent(0.45))
     /// A colour of its own and not a material: a material takes its tone from
     /// the phone behind it, and over a white page it left white text on pale
-    /// grey. And all of the colour: asked for at 97%, it came out at about 80
-    /// (read off the pixels), and Android's keyboard showed through it.
+    /// grey. And all of the colour: at 97% in the build that was photographed
+    /// it came out at about 80 (read off the pixels), and Android's keyboard
+    /// showed through it.
     private let panel = FillView(NSColor(calibratedWhite: 0.11, alpha: 1), radius: 22, squareFoot: true)
     private let well = FillView(.white.withAlphaComponent(0.1), radius: 16)
     /// The two ways out, each named with its key, so nothing has to explain
@@ -293,25 +313,49 @@ final class ComposerHostView: NSView {
     /// iPhone, and it stops there: the phone does not get it. A click on the
     /// panel beside the field and the buttons only makes sure the field still
     /// has the keyboard.
-    private var pressedOutside = false
+    ///
+    /// A click, and not a drag: somebody who drags there is trying to scroll
+    /// the chat behind, and should not lose a long text for it. ⌘-drag moves
+    /// the window, as it does on the phone itself.
+    private var pressedOutsideAt: NSPoint?
+    private static let clickSlop: CGFloat = 4
 
-    private func isOutside(_ event: NSEvent) -> Bool {
-        !panel.frame.contains(convert(event.locationInWindow, from: nil))
-    }
+    private func isOutside(_ point: NSPoint) -> Bool { !panel.frame.contains(point) }
 
     override func mouseDown(with event: NSEvent) {
-        pressedOutside = isOutside(event)
-        if !pressedOutside { Composer.shared.refocus() }
+        pressedOutsideAt = nil
+        let point = convert(event.locationInWindow, from: nil)
+        guard isOutside(point) else {
+            Composer.shared.refocus()
+            return
+        }
+        if event.modifierFlags.contains(.command) {
+            window?.performDrag(with: event)
+            return
+        }
+        pressedOutsideAt = point
     }
     override func mouseDragged(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
-        let cancels = pressedOutside && isOutside(event)
-        pressedOutside = false
-        if cancels { Composer.shared.cancel() }
+        guard let start = pressedOutsideAt else { return }
+        pressedOutsideAt = nil
+        let point = convert(event.locationInWindow, from: nil)
+        if isOutside(point), hypot(point.x - start.x, point.y - start.y) < Self.clickSlop {
+            Composer.shared.cancel()
+        }
+    }
+
+    /// The field has closed: a press that was on its way is over.
+    func releasePresses() {
+        pressedOutsideAt = nil
+        cancelButton.release()
+        sendButton.release()
     }
     override func rightMouseDown(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) {}
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// The click that comes back from another app only brings andross
+    /// forward: it should not drop the text. (The buttons do take it.)
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
 
     override func layout() {
         super.layout()
@@ -352,6 +396,8 @@ private final class ActionButton: NSView {
     private let fill: NSColor
     private let action: () -> Void
     private var pressed = false { didSet { needsDisplay = true } }
+
+    func release() { pressed = false }
 
     init(title: String, symbol: String, symbolLeads: Bool, fill: NSColor, ink: NSColor, action: @escaping () -> Void) {
         self.fill = fill

@@ -564,6 +564,11 @@ expectEqual(asciiInjection, [1, 0, 0, 0, 2, 0x68, 0x69],
 // CJK cannot be key-evented on the device, so it must go out as SET_CLIPBOARD
 // (type 9) with the paste flag — landing "123" out of "測試123" is the bug this
 // guards against.
+expect(!ScrcpyControl.goesOverClipboard("hi\tthere"), "plain letters and a tab do not touch the phone's clipboard")
+expect(ScrcpyControl.goesOverClipboard("測"), "Chinese goes over the phone's clipboard")
+expect(ScrcpyControl.goesOverClipboard("hello\n"), "a line break goes over the phone's clipboard")
+expect(ScrcpyControl.goesOverClipboard(String(repeating: "a", count: 301)), "more than 300 bytes goes over the phone's clipboard")
+expect(!ScrcpyControl.goesOverClipboard(String(repeating: "a", count: 300)), "300 bytes of letters do not")
 let cjkInjection = ScrcpyControl.textInjection("測")
 expectEqual(cjkInjection.first, 9, "textInjection sends non-ASCII as SET_CLIPBOARD, not INJECT_TEXT")
 expectEqual(Array(cjkInjection[1...8]), [0, 0, 0, 0, 0, 0, 0, 0],
