@@ -30,8 +30,7 @@ and drives Google's official emulator engine directly through
   mapping straight onto the M-series silicon.
 * **Profiles** — two copies of the same app, each with its own login, data and
   photos, both running at once. Android runs one extra profile beside the
-  first; any beyond that take turns, and andross brings the right one forward
-  when you open one of its apps.
+  first, so a phone has two, and andross makes no third.
 * **Android with Google Play** — the phones andross makes have the Play
   Store, so apps come from where their makers publish them. An `.apk` dropped
   on andross is installed too. An Android without Google is not something
@@ -73,8 +72,6 @@ launch macOS may warn it is unsigned — right-click → Open.
   settings). With it off, Android is also silent when any other app reads the
   clipboard. It stays off until you turn it on in Android, and andross turns it
   off again the next time it shows the phone's screen and uses the clipboard.
-  In a profile the Profiles page marks "takes turns", such text does not arrive
-  yet.
 * **Settings** (dock) — show the phone's notifications on the Mac, open andross at
   login, and see the
   space phones take. **Advanced** holds the rest: the phones themselves (add,
@@ -90,7 +87,9 @@ launch macOS may warn it is unsigned — right-click → Open.
 ANDROSS_IT_AVD=scratch ./scripts/test.sh integration
                                # boots that phone headless and walks the identity
                                # lifecycle — it creates and erases profiles, so
-                               # name a throwaway phone (needs the SDK)
+                               # name a throwaway phone (needs the SDK); with
+                               # ANDROSS_IT_MAKE=1 a phone of that name is made
+                               # first and moved to the Trash afterwards
 ./scripts/check-hermetic.sh    # build-prerequisite preflight (run on a new Mac)
 ./scripts/make-icon.sh         # regenerate the app icon (assets/andross.icns)
 ```
@@ -137,8 +136,9 @@ no phone on USB, and a helper that looks can make macOS ask whether "andross"
 may "access files on a removable volume" (seen with a card reader on USB). So a
 helper andross started does not list a phone plugged into USB. To use adb with
 one: quit andross, run `adb kill-server` and then your own adb command (`adb
-devices`), then open andross again, which uses the helper it finds. With andross open, `adb kill-server`
-does not do it: andross runs adb every few seconds and starts its own again.
+devices`), then open andross again, which uses the helper it finds. With
+andross open, `adb kill-server` does not do it: andross runs adb every few
+seconds and starts its own again.
 
 ---
 
@@ -147,6 +147,10 @@ does not do it: andross runs adb every few seconds and starts its own again.
 * Registering for services like LINE **still requires a phone number that can
   receive a verification code** — andross removes the need for an extra
   *handset*, not the phone number itself.
+* A phone has two profiles. Earlier versions of andross made further ones,
+  which took turns in front. This one makes none and does not list one that is
+  already on a phone; nothing of it is removed, and the version that made it
+  still opens it.
 * LINE allows only one logged-in device per account. andross is for running
   **new/secondary** accounts, not for migrating an account off your existing
   phone.

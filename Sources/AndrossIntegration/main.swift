@@ -12,15 +12,44 @@ import AndrossCore
 //   ANDROSS_IT_AVD=<name>         boot this phone, test it, shut it down
 //   ANDROSS_IT_SERIAL=<serial>    test this already-running phone, leave it on
 //
+// With ANDROSS_IT_MAKE=1 as well, a phone of that name that is not there yet
+// is made first and moved to the Trash at the end, passed or failed. A phone
+// it made is marked as such inside, so one left by a run that was cut short
+// is used again and trashed by the next. A phone it did not make is never
+// trashed.
+//
 // Run via: ANDROSS_IT_AVD=scratch ./scripts/test.sh integration
 
 let manager = EmulatorManager.shared
 var bootedByUs = false
+var madeByUs: String? = nil
+
+/// The file that says this program made a phone, inside that phone's folder.
+func madeMark(_ name: String) -> String {
+    NSHomeDirectory() + "/.android/avd/\(name).avd/made-by-andross-integration"
+}
 
 @MainActor func cleanup() {
+    var off = true
     if bootedByUs {
         _ = manager.stopAll()
+        // A phone that is still on holds its files open.
+        off = waitFor("emulator shutdown", timeoutSeconds: 60) { manager.connectedEmulators().isEmpty }
+        bootedByUs = false
     }
+    if let name = madeByUs {
+        madeByUs = nil
+        guard off else {
+            print("… \(name) is still on: left where it is")
+            return
+        }
+        print(manager.deleteAVD(name: name) ? "… \(name) moved to the Trash" : "… \(name) could not be moved to the Trash")
+    }
+}
+
+/// `adb shell`, for what the test does to Android behind andross's back.
+@MainActor @discardableResult func shell(_ serial: String, _ command: String) -> String {
+    Shell.run([manager.adbPath, "-s", serial, "shell", command], timeout: 60).stdout
 }
 
 @MainActor func fail(_ message: String) -> Never {
@@ -57,12 +86,29 @@ if let attached = env["ANDROSS_IT_SERIAL"] {
     serial = attached
     pass("attached to \(serial)")
 } else {
-    let avds = manager.listAVDs()
-    guard let avd = env["ANDROSS_IT_AVD"], avds.contains(avd) else {
-        fail("set ANDROSS_IT_AVD to a throwaway phone (found: \(avds.joined(separator: ", ")))")
-    }
+    var avds = manager.listAVDs()
     guard manager.connectedEmulators().isEmpty else {
         fail("an emulator is already running — stop it before the integration run")
+    }
+    if let name = env["ANDROSS_IT_AVD"], env["ANDROSS_IT_MAKE"] == "1" {
+        if !manager.phoneNameTaken(name) {
+            // Ours to clear away only once it is known to be ours: made here.
+            guard await manager.createAVD(name: name, displayName: name, profile: .phonePortrait, onProgress: { _, _ in }) else {
+                fail("could not make the phone \(name)")
+            }
+            madeByUs = name
+            guard FileManager.default.createFile(atPath: madeMark(name), contents: nil) else {
+                fail("could not mark the phone \(name) as made here")
+            }
+            avds = manager.listAVDs()
+            pass("made the throwaway phone \(name)")
+        } else if FileManager.default.fileExists(atPath: madeMark(name)) {
+            madeByUs = name
+            pass("\(name) was made by an earlier run of this program: used again, and trashed at the end")
+        }
+    }
+    guard let avd = env["ANDROSS_IT_AVD"], avds.contains(avd) else {
+        fail("set ANDROSS_IT_AVD to a throwaway phone (found: \(avds.joined(separator: ", ")))")
     }
 
     // 1. Boot headless
@@ -91,31 +137,41 @@ var usersBefore = manager.listUsers(serial: serial)
 guard usersBefore.contains(where: { $0.userId == 0 }) else {
     fail("owner user (0) not found in: \(usersBefore)")
 }
-for leftover in usersBefore where leftover.name.hasPrefix("andross it") {
-    if manager.deleteUser(serial: serial, id: leftover.userId) {
-        print("… removed leftover test identity \(leftover.userId) from an earlier run")
-    }
-}
-usersBefore = manager.listUsers(serial: serial)
 pass("listUsers: \(usersBefore.map { "\($0.userId):\($0.name)" }.joined(separator: ", "))")
 
-guard !usersBefore.contains(where: \.isProfile) else {
-    fail("this phone already has a profile — use a throwaway phone")
+/// What Android itself lists, andross's two and any other.
+@MainActor func everyUser() -> [(userId: Int, name: String, isRunning: Bool, isWorkProfile: Bool)] {
+    AndrossParse.users(from: shell(serial, "pm list users"))
+}
+// The names this program gives, and no others: what an earlier run left.
+let profileName = "andross it's 工作", thirdName = "andross it three", strayName = "andross it stray"
+// "andross it two" is what this program called its second user before 2026-12-29.
+for leftover in everyUser() where leftover.userId != 0
+    && [profileName, thirdName, strayName, "andross it two"].contains(leftover.name) {
+    shell(serial, "pm remove-user \(leftover.userId)")
+    print("… removed leftover Android user \(leftover.userId) from an earlier run")
+}
+// Android takes a moment over a removal, so the lists are read again each time.
+guard waitFor("leftovers gone", timeoutSeconds: 20, condition: {
+    usersBefore = manager.listUsers(serial: serial)
+    return usersBefore.count == 1 && everyUser().count == 1
+}) else {
+    fail("this phone already has a profile or another user — use a throwaway phone")
 }
 
-// 4. The first identity is a profile: running beside the owner, who stays in front
-let profileName = "andross it's 工作"
+// 4. The profile runs beside the first, which stays in front
 guard let profile = manager.createUser(serial: serial, name: profileName) else {
     fail("createUser failed")
 }
 guard let listed = manager.listUsers(serial: serial).first(where: { $0.userId == profile.userId }),
-      listed.name == profileName, listed.isProfile, listed.isRunning else {
+      listed.name == profileName, listed.isRunning,
+      everyUser().first(where: { $0.userId == profile.userId })?.isWorkProfile == true else {
     fail("expected a running profile named '\(profileName)'; got \(manager.listUsers(serial: serial))")
 }
 guard manager.currentUserId(serial: serial) == 0 else {
-    fail("creating a profile must not take the owner out of front")
+    fail("creating a profile must not take the first out of front")
 }
-pass("profile '\(profileName)' (\(profile.userId)) runs alongside the owner")
+pass("profile '\(profileName)' (\(profile.userId)) runs alongside the first")
 
 // 4b. Two copies of one app, alive at the same time
 if let pkg = manager.listThirdPartyPackages(serial: serial, userId: 0).first {
@@ -136,28 +192,40 @@ if let pkg = manager.listThirdPartyPackages(serial: serial, userId: 0).first {
     }
     pass("both copies of \(pkg) open on request and stay alive together")
 } else {
-    print("… no third-party app on owner; side-by-side step skipped")
+    print("… no third-party app on the first profile; side-by-side step skipped")
 }
 
-// 5. A second identity falls back to a full user; switch to it
-let testUserName = "andross it two"
-guard let second = manager.createUser(serial: serial, name: testUserName), !second.isProfile else {
-    fail("a second identity should be a full user")
+// 5. A phone has two: a third is refused, and nothing is made in its place
+guard manager.createUser(serial: serial, name: thirdName) == nil else {
+    fail("a third profile was made")
 }
-let newId = second.userId
-pass("second identity '\(testUserName)' is a full user (\(newId))")
+guard everyUser().count == 2 else {
+    fail("asking for a third profile left something behind: \(everyUser())")
+}
+pass("a third profile is refused and Android has the same two as before")
 
-guard manager.switchUser(serial: serial, id: newId) else {
-    fail("switchUser(\(newId)) command failed")
+// 5a. An Android user made behind andross's back is not one of the phone's
+// profiles.
+let strayOutput = shell(serial, "pm create-user \(Shell.quoted(strayName))")
+guard let stray = AndrossParse.createdUserId(from: strayOutput) else {
+    fail("could not make a separate Android user to test with: \(strayOutput)")
 }
-guard waitFor("foreground user == \(newId)", timeoutSeconds: 60,
-              condition: { manager.currentUserId(serial: serial) == newId }) else {
-    fail("foreground user never became \(newId)")
+guard !manager.listUsers(serial: serial).contains(where: { $0.userId == stray }),
+      manager.listUsers(serial: serial).map(\.userId) == [0, profile.userId] else {
+    fail("a separate Android user was listed as a profile: \(manager.listUsers(serial: serial))")
 }
-pass("switched foreground to identity \(newId)")
+pass("a separate Android user (\(stray)) is not among the phone's profiles")
 
-// 5b. Optional: install a real APK (owner-only) to exercise the install and
-// clone paths end-to-end. Set ANDROSS_IT_APK=/path/to/test.apk to enable.
+shell(serial, "pm remove-user \(stray)")
+guard manager.currentUserId(serial: serial) == 0 else {
+    fail("the first user is no longer in front, and nothing here asked for that")
+}
+guard waitFor("the separate user gone", condition: { !everyUser().contains { $0.userId == stray } }) else {
+    fail("the separate user \(stray) is still there")
+}
+
+// 5b. Optional: install a real APK (first profile only) to exercise the
+// install and clone paths end-to-end. Set ANDROSS_IT_APK=/path/to/test.apk.
 if let apkPath = ProcessInfo.processInfo.environment["ANDROSS_IT_APK"] {
     guard FileManager.default.fileExists(atPath: apkPath) else {
         fail("ANDROSS_IT_APK set but file missing: \(apkPath)")
@@ -166,24 +234,24 @@ if let apkPath = ProcessInfo.processInfo.environment["ANDROSS_IT_APK"] {
                              onLine: { line, _ in print("  · \(line)") }) else {
         fail("installAPK failed for \(apkPath)")
     }
-    pass("installed test APK for owner only")
+    pass("installed test APK for the first profile only")
 }
 
-// 6. Package listing + clone (only if a third-party app exists on owner)
+// 6. Package listing + clone (only if a third-party app exists on the first)
 let ownerPackages = manager.listThirdPartyPackages(serial: serial, userId: 0)
-pass("owner third-party packages: \(ownerPackages.isEmpty ? "(none)" : ownerPackages.joined(separator: ", "))")
+pass("first profile's third-party packages: \(ownerPackages.isEmpty ? "(none)" : ownerPackages.joined(separator: ", "))")
 
 if let pkg = ownerPackages.first {
-    guard manager.cloneApp(serial: serial, packageName: pkg, toUser: newId) else {
-        fail("cloneApp(\(pkg) → user \(newId)) failed")
+    guard manager.cloneApp(serial: serial, packageName: pkg, toUser: profile.userId) else {
+        fail("cloneApp(\(pkg) → user \(profile.userId)) failed")
     }
-    let cloned = manager.listThirdPartyPackages(serial: serial, userId: newId)
+    let cloned = manager.listThirdPartyPackages(serial: serial, userId: profile.userId)
     guard cloned.contains(pkg) else {
-        fail("\(pkg) not visible to user \(newId) after clone; saw \(cloned)")
+        fail("\(pkg) not visible to user \(profile.userId) after clone; saw \(cloned)")
     }
-    pass("cloned \(pkg) into identity \(newId) and verified visibility")
+    pass("cloned \(pkg) into profile \(profile.userId) and verified visibility")
 
-    if let stats = manager.getAppStorageStats(serial: serial, packageName: pkg, userId: newId) {
+    if let stats = manager.getAppStorageStats(serial: serial, packageName: pkg, userId: profile.userId) {
         let data = stats.dataSize.map { "\($0)B" } ?? "n/a"
         pass("storage stats for \(pkg): apk=\(stats.apkSize)B data=\(data)")
         guard stats.apkSize > 0 else { fail("apkSize should be > 0") }
@@ -191,24 +259,15 @@ if let pkg = ownerPackages.first {
         fail("getAppStorageStats returned nil for \(pkg)")
     }
 } else {
-    print("… no third-party app on owner; clone/storage steps skipped (fresh image)")
+    print("… no third-party app on the first profile; clone/storage steps skipped (fresh image)")
 }
 
-// 7. Delete the test identity while it is still in the foreground —
-// exercises deleteUser's switch-away-first safety path.
-guard manager.deleteUser(serial: serial, id: newId) else {
-    fail("deleteUser(\(newId)) failed")
-}
-guard waitFor("identity \(newId) removed", timeoutSeconds: 30,
-              condition: { !manager.listUsers(serial: serial).contains { $0.userId == newId } }) else {
-    fail("identity \(newId) still present after deletion")
-}
-pass("test identity \(newId) deleted")
+// 7. Erase the profile
 guard manager.deleteUser(serial: serial, id: profile.userId),
-      waitFor("profile removed", condition: { !manager.listUsers(serial: serial).contains { $0.isProfile } }) else {
+      waitFor("profile removed", condition: { everyUser().count == 1 }) else {
     fail("profile \(profile.userId) still present after deletion")
 }
-pass("profile \(profile.userId) deleted")
+pass("profile \(profile.userId) erased")
 
 // 8. Guard: deleting owner must be refused
 guard manager.deleteUser(serial: serial, id: 0) == false else {
@@ -227,6 +286,7 @@ if ProcessInfo.processInfo.environment["ANDROSS_IT_APK"] != nil,
 
 // 9. Shutdown — only of a phone we booted
 guard bootedByUs else {
+    cleanup()
     print("\n✓ integration suite passed")
     exit(0)
 }
@@ -238,5 +298,6 @@ guard waitFor("emulator shutdown", timeoutSeconds: 60,
 }
 bootedByUs = false
 pass("emulator shut down cleanly")
+cleanup()
 
 print("\n✓ integration suite passed")

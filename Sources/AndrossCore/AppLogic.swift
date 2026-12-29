@@ -54,9 +54,8 @@ public struct HomeApp: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// Every profile's apps, in the order Android lists the profiles. Which one
-/// is in front on the phone doesn't matter here: opening an app brings its
-/// profile forward.
+/// Every profile's apps, in the order Android lists the profiles. Both show
+/// on the one screen, so there is no "which one is in front".
 public func homeApps(users: [EmulatorManager.AndroidUser],
                      packages: (Int) -> [String]) -> [HomeApp] {
     // A phone that hasn't answered yet still has its first profile.
@@ -108,12 +107,6 @@ public func profileShelves(users: [EmulatorManager.AndroidUser], apps: [HomeApp]
 public func profileName(userId: Int, androidName: String, given: String?) -> String {
     if let given, !given.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return given }
     return userId == 0 ? "Personal" : androidName
-}
-
-/// The profile that has to be in front on the phone for an app of `userId`
-/// to open: a profile that runs beside the first shows on the first's screen.
-public func profileInFront(for userId: Int, users: [EmulatorManager.AndroidUser]) -> Int {
-    users.first { $0.userId == userId }?.isProfile == true ? 0 : userId
 }
 
 /// Apps another profile has and this one doesn't: what "+" can offer.

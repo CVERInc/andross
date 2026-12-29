@@ -46,8 +46,11 @@ public enum AndrossParse {
     /// Lines look like: `UserInfo{0:Owner:c13} running` or `UserInfo{10:work:410}`.
     /// The name is whatever the user typed, colons included, so the id is read
     /// from the front and the hex flags from the back.
-    public static func users(from output: String) -> [(userId: Int, name: String, isRunning: Bool, isProfile: Bool)] {
-        let flagManagedProfile = 0x20, flagProfile = 0x1000   // android.content.pm.UserInfo
+    /// `isWorkProfile`: the work kind, which runs alongside the first and is
+    /// the one andross makes. Android's other kinds of profile (a clone, a
+    /// private space) are not it.
+    public static func users(from output: String) -> [(userId: Int, name: String, isRunning: Bool, isWorkProfile: Bool)] {
+        let flagManagedProfile = 0x20   // android.content.pm.UserInfo
         var list: [(Int, String, Bool, Bool)] = []
         for line in output.components(separatedBy: .newlines) {
             guard line.contains("UserInfo{"),
@@ -59,9 +62,16 @@ public enum AndrossParse {
                   let flags = Int(parts[parts.count - 1], radix: 16) else { continue }
             let name = parts[1..<(parts.count - 1)].joined(separator: ":")
             let isRunning = line[line.index(after: end)...].contains("running")
-            list.append((userId, name, isRunning, flags & (flagManagedProfile | flagProfile) != 0))
+            list.append((userId, name, isRunning, flags & flagManagedProfile != 0))
         }
         return list
+    }
+
+    /// The profiles andross works with, out of `pm list users`: the first, and
+    /// the work profile alongside it. A separate Android user, one in front at
+    /// a time, is not one of them, and neither is a profile of another kind.
+    public static func profiles(from output: String) -> [(userId: Int, name: String, isRunning: Bool)] {
+        users(from: output).filter { $0.userId == 0 || $0.isWorkProfile }.map { ($0.userId, $0.name, $0.isRunning) }
     }
 
     /// Parse `pm create-user <name>` output into the new user id.
@@ -138,12 +148,6 @@ public enum AndrossParse {
     /// Parse `getprop sys.boot_completed` output ("1" when fully booted).
     public static func bootCompleted(from output: String) -> Bool {
         output.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
-    }
-
-    /// `Maximum supported users: 4`
-    public static func maxUsers(from output: String) -> Int? {
-        guard let match = output.range(of: #"users: \d+"#, options: .regularExpression) else { return nil }
-        return Int(output[match].dropFirst("users: ".count))
     }
 
     /// The focus line of the phone's own screen, out of the `Display:` and

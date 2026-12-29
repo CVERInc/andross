@@ -205,7 +205,9 @@ expectEqual(users.count, 3, "users parses three identities")
 expect(users[0].userId == 0 && users[0].name == "Owner" && users[0].isRunning, "owner row parsed with running state")
 expect(users[1].userId == 10 && users[1].name == "line-work" && !users[1].isRunning, "secondary row parsed, not running")
 expectEqual(users[2].name, "line-creator", "third row name parsed")
-expect(!users.contains { $0.isProfile }, "full users are not profiles")
+expect(!users.contains { $0.isWorkProfile }, "separate users are not work profiles")
+expectEqual(AndrossParse.profiles(from: usersOutput).map(\.userId), [0],
+            "separate Android users are not among a phone's profiles: the first stands alone")
 
 // Captured from Android 14 with a work-type and a clone-type profile.
 let profileUsers = AndrossParse.users(from: """
@@ -214,7 +216,19 @@ Users:
 \tUserInfo{11:工作 a:b:1030} running
 \tUserInfo{12:running late:1010}
 """)
-expectEqual(profileUsers.map(\.isProfile), [false, true, true], "profiles told apart by their flags")
+expectEqual(profileUsers.map(\.isWorkProfile), [false, true, false], "the work profile told apart by its flag, from the first and from a clone")
+expectEqual(AndrossParse.profiles(from: """
+Users:
+\tUserInfo{0:Owner:4c13} running
+\tUserInfo{12:a clone:1010} running
+""").map(\.userId), [0], "a profile of another kind is not the phone's second")
+expectEqual(AndrossParse.profiles(from: """
+Users:
+\tUserInfo{0:Owner:4c13} running
+\tUserInfo{10:took turns:410}
+\tUserInfo{11:工作 a:b:1030} running
+""").map(\.name), ["Owner", "工作 a:b"], "the first and the one beside it are listed, a separate user between them is not")
+expectEqual(AndrossParse.profiles(from: "Error: no such thing").count, 0, "no list, no profiles")
 expectEqual(profileUsers.map(\.name), ["Owner", "工作 a:b", "running late"], "names keep spaces, CJK and colons")
 expectEqual(profileUsers.map(\.isRunning), [true, true, false], "a name containing 'running' is not a running user")
 
@@ -224,7 +238,7 @@ expectEqual(Shell.quoted("it's; reboot"), "'it'\\''s; reboot'", "quoted neutrali
 // MARK: home grid
 
 let homeUsers = [EmulatorManager.AndroidUser(userId: 0, name: "Owner", isRunning: true),
-                 EmulatorManager.AndroidUser(userId: 11, name: "Work", isRunning: true, isProfile: true),
+                 EmulatorManager.AndroidUser(userId: 11, name: "Work", isRunning: true),
                  EmulatorManager.AndroidUser(userId: 12, name: "Other", isRunning: false)]
 let homePkgs = [0: ["app.a", "app.b"], 11: ["app.a"], 12: ["app.c"]]
 let everyApp = homeApps(users: homeUsers) { homePkgs[$0] ?? [] }
@@ -257,17 +271,11 @@ expectEqual(profileName(userId: 0, androidName: "Owner", given: "  "), "Personal
 expectEqual(profileName(userId: 0, androidName: "Owner", given: "Studio"), "Studio", "the name people give wins")
 expectEqual(profileName(userId: 10, androidName: "Work", given: nil), "Work", "a profile made here keeps the name it was made with")
 
-expectEqual(profileInFront(for: 11, users: homeUsers), 0, "a profile that runs beside the first opens on the first's screen")
-expectEqual(profileInFront(for: 12, users: homeUsers), 12, "a separate profile has to come forward itself")
-expectEqual(profileInFront(for: 0, users: homeUsers), 0, "the first profile is its own")
-
 expectEqual(appsToAdd(to: 11, apps: everyApp), ["app.b", "app.c"], "+ offers what the other profiles have")
 expectEqual(appsToAdd(to: 0, apps: everyApp), ["app.c"], "and not what this one already has")
 
 // MARK: pm create-user
 
-expectEqual(AndrossParse.maxUsers(from: "Maximum supported users: 4\n"), 4, "the number of profiles Android holds is read")
-expectEqual(AndrossParse.maxUsers(from: "Error"), nil, "no number, no limit claimed")
 
 expectEqual(AndrossParse.createdUserId(from: "Success: created user id 10\n"), 10, "createdUserId parses id 10")
 expectEqual(AndrossParse.createdUserId(from: "Success: created user id 137"), 137, "createdUserId parses id 137")
