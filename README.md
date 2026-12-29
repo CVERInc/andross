@@ -73,8 +73,8 @@ launch macOS may warn it is unsigned — right-click → Open.
   settings). With it off, Android is also silent when any other app reads the
   clipboard. It stays off until you turn it on in Android, and andross turns it
   off again the next time it shows the phone's screen and uses the clipboard.
-  In a third profile or later, which takes turns with the others on screen,
-  such text does not arrive yet.
+  In a profile the Profiles page marks "takes turns", such text does not arrive
+  yet.
 * **Settings** (dock) — show the phone's notifications on the Mac, open andross at
   login, and see the
   space phones take. **Advanced** holds the rest: the phones themselves (add,

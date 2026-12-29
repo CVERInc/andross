@@ -2729,7 +2729,7 @@ struct ContentView: View {
                             }
                             .padding(HomeGrid.dockInset)
                             .liquidGlassBackground(cornerRadius: HomeGrid.corner + HomeGrid.dockInset)
-                            .padding(.bottom, 20)
+                            .padding(.bottom, HomeGrid.dockFoot)
                             .padding(.top, 6)
                             .onHover { hovering in
                                 withAnimation(.easeOut(duration: 0.16)) {
@@ -3204,6 +3204,11 @@ enum HomeGrid {
     /// space between two tiles (upright), so that the dock's own corner,
     /// a tile's corner plus this, turns about the same centre as the tile's.
     static let dockInset: CGFloat = 16
+    /// Under the dock: what is left beside it in the upright window, which
+    /// is 360 wide (four tiles, three gaps and two insets are 312). It was
+    /// 20. With the dock's corner of 30 it also comes within a point of the
+    /// window's own, 55.
+    static let dockFoot: CGFloat = 24
     /// The dock has four; a wide window fits one more on each side of them.
     static func columns(landscape: Bool) -> Int { landscape ? 6 : 4 }
 }
