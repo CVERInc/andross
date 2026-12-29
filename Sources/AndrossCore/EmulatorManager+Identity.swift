@@ -92,7 +92,8 @@ extension EmulatorManager {
     ///
     /// The cost: Android is also silent about clipboard reads andross has no
     /// part in, and stays so after andross has quit. Turned on again by hand,
-    /// it is off again the next time andross uses the clipboard.
+    /// it is off again the next time the phone's screen is shown and andross
+    /// uses the clipboard.
     @discardableResult
     public func quietPasteNotice(serial: String) -> Bool {
         adb(serial, ["shell", "settings", "put", "--user", "0", "secure",

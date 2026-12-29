@@ -2727,9 +2727,8 @@ struct ContentView: View {
                                     withAnimation(.easeIn(duration: 0.15)) { model.activeApp = .settings }
                                 }
                             }
-                            .padding(.vertical, 12)
-                            .padding(.horizontal, 20)
-                            .liquidGlassBackground(cornerRadius: 30)
+                            .padding(HomeGrid.dockInset)
+                            .liquidGlassBackground(cornerRadius: HomeGrid.corner + HomeGrid.dockInset)
                             .padding(.bottom, 20)
                             .padding(.top, 6)
                             .onHover { hovering in
@@ -3200,6 +3199,11 @@ enum HomeGrid {
     static func gap(landscape: Bool) -> CGFloat { landscape ? 40 : 16 }
     /// From one tile's edge to the next one's.
     static func pitch(landscape: Bool) -> CGFloat { tile + gap(landscape: landscape) }
+    /// Round the tiles in the dock, the same on all four sides: it was 20 at
+    /// the sides and 12 above and below, and the dock looked pinched. The
+    /// space between two tiles (upright), so that the dock's own corner,
+    /// a tile's corner plus this, turns about the same centre as the tile's.
+    static let dockInset: CGFloat = 16
     /// The dock has four; a wide window fits one more on each side of them.
     static func columns(landscape: Bool) -> Int { landscape ? 6 : 4 }
 }

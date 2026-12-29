@@ -228,7 +228,7 @@ struct ScreenAppView: View {
                         // Cut first and widened after: the other way round
                         // the cut is made at the screen's own size, with a
                         // rounder corner, and shows more of the phone.
-                        ComposerHost()
+                        ComposerHost(screenCorner: Self.screenCornerRadius, outset: Self.composerOutset)
                             .clipShape(RoundedRectangle(
                                 cornerRadius: Self.screenCornerRadius + Self.composerOutset, style: .continuous
                             ))

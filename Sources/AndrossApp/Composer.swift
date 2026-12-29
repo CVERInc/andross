@@ -241,13 +241,18 @@ final class ComposerHostView: NSView {
     let textView = NSTextView()
     private let scroll = NSScrollView()
     private let dim = FillView(.black.withAlphaComponent(0.45))
+    /// The radius of the phone screen's corners, and how far this view
+    /// reaches past the screen on every side (see where it is laid over the
+    /// screen): what the panel's own corners are worked out from.
+    var screenCorner: CGFloat = 0 { didSet { needsLayout = true } }
+    var outset: CGFloat = 0 { didSet { needsLayout = true } }
     /// A colour of its own and not a material: a material takes its tone from
     /// the phone behind it, and over a white page it left white text on pale
     /// grey. And all of the colour: at 97% in the build that was photographed
     /// it came out at about 80 (read off the pixels), and Android's keyboard
     /// showed through it.
-    private let panel = FillView(NSColor(calibratedWhite: 0.11, alpha: 1), radius: 22, squareFoot: true)
-    private let well = FillView(.white.withAlphaComponent(0.1), radius: 16)
+    private let panel = FillView(NSColor(calibratedWhite: 0.11, alpha: 1))
+    private let well = FillView(.white.withAlphaComponent(0.1))
     /// The two ways out, each named with its key, so nothing has to explain
     /// them.
     private let cancelButton = ActionButton(title: "Cancel", symbol: "escape", symbolLeads: true,
@@ -266,6 +271,12 @@ final class ComposerHostView: NSView {
     /// which is the part of the screen nobody needs while typing on a Mac.
     private static let share: CGFloat = 0.36
     private static let leastHeight: CGFloat = 150
+    /// One space on every side of what is in the panel: uneven, the narrower
+    /// side reads as a mistake. And one radius for a corner that has a
+    /// neighbour and not the panel's edge beside it.
+    private static let inset: CGFloat = 16
+    private static let gap: CGFloat = 10
+    private static let innerCorner: CGFloat = 12
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -320,7 +331,11 @@ final class ComposerHostView: NSView {
     private var pressedOutsideAt: NSPoint?
     private static let clickSlop: CGFloat = 4
 
-    private func isOutside(_ point: NSPoint) -> Bool { !panel.frame.contains(point) }
+    /// Outside the panel's shape, which is not all of its frame: beside its
+    /// round upper corners the phone shows.
+    private func isOutside(_ point: NSPoint) -> Bool {
+        !panel.corners.path(in: panel.bounds).contains(panel.convert(point, from: self))
+    }
 
     override func mouseDown(with event: NSEvent) {
         pressedOutsideAt = nil
@@ -333,9 +348,19 @@ final class ComposerHostView: NSView {
             window?.performDrag(with: event)
             return
         }
+        // The second click of a double click is not a second wish to cancel:
+        // coming back from another app, the first only brought andross
+        // forward, and this one would drop the text.
+        guard event.clickCount == 1 else { return }
         pressedOutsideAt = point
     }
-    override func mouseDragged(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {
+        // Once it has gone far enough to be a drag it stays one, wherever it
+        // is let go.
+        guard let start = pressedOutsideAt else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if hypot(point.x - start.x, point.y - start.y) >= Self.clickSlop { pressedOutsideAt = nil }
+    }
     override func mouseUp(with event: NSEvent) {
         guard let start = pressedOutsideAt else { return }
         pressedOutsideAt = nil
@@ -359,21 +384,30 @@ final class ComposerHostView: NSView {
 
     override func layout() {
         super.layout()
-        // The foot of the phone's screen is round: the buttons keep clear of it.
-        let side: CGFloat = 16, top: CGFloat = 14, gap: CGFloat = 10, bottom: CGFloat = 20
-        let buttonHeight: CGFloat = 40, between: CGFloat = 10
-        let padX: CGFloat = 12, padY: CGFloat = 10
+        let inset = Self.inset + outset, gap = Self.gap
+        let buttonHeight: CGFloat = 44
+        let padX: CGFloat = 16, padY: CGFloat = 14
         let panelHeight = min(max(bounds.height * Self.share, Self.leastHeight), bounds.height)
-        let inner = max(bounds.width - side * 2, 80)
+        let inner = max(bounds.width - inset * 2, 80)
+
+        // The panel's upper corners are the screen's own, as its lower ones
+        // are by being cut to the screen. What lies in it, the same space in
+        // from every edge, turns its outer corners about the same centres.
+        let outer = screenCorner + outset
+        let near = max(outer - inset, Self.innerCorner), far = Self.innerCorner
+        panel.corners = Corners(topLeft: outer, topRight: outer)
+        well.corners = Corners(topLeft: near, topRight: near, bottomLeft: far, bottomRight: far)
+        cancelButton.corners = Corners(topLeft: far, topRight: far, bottomLeft: near, bottomRight: far)
+        sendButton.corners = Corners(topLeft: far, topRight: far, bottomLeft: far, bottomRight: near)
 
         dim.frame = bounds
         panel.frame = NSRect(x: 0, y: bounds.height - panelHeight, width: bounds.width, height: panelHeight)
         // The panel is not flipped: its y runs up from its foot.
-        let half = (inner - between) / 2
-        cancelButton.frame = NSRect(x: side, y: bottom, width: half, height: buttonHeight)
-        sendButton.frame = NSRect(x: side + half + between, y: bottom, width: half, height: buttonHeight)
-        let wellY = bottom + buttonHeight + gap
-        well.frame = NSRect(x: side, y: wellY, width: inner, height: max(panelHeight - wellY - top, 30))
+        let half = (inner - gap) / 2
+        cancelButton.frame = NSRect(x: inset, y: inset, width: half, height: buttonHeight)
+        sendButton.frame = NSRect(x: inset + half + gap, y: inset, width: half, height: buttonHeight)
+        let wellY = inset + buttonHeight + gap
+        well.frame = NSRect(x: inset, y: wellY, width: inner, height: max(panelHeight - wellY - inset, 30))
 
         let textWidth = max(inner - padX * 2, 40)
         let shown = max(well.frame.height - padY * 2, 18)
@@ -396,6 +430,7 @@ private final class ActionButton: NSView {
     private let fill: NSColor
     private let action: () -> Void
     private var pressed = false { didSet { needsDisplay = true } }
+    var corners = Corners() { didSet { if corners != oldValue { needsDisplay = true } } }
 
     func release() { pressed = false }
 
@@ -434,7 +469,7 @@ private final class ActionButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         (pressed ? fill.blended(withFraction: 0.25, of: .black) ?? fill : fill).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 13, yRadius: 13).fill()
+        corners.path(in: bounds).fill()
         let size = label.size()
         label.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
     }
@@ -460,14 +495,11 @@ private final class ActionButton: NSView {
 /// background, the text above it drew, the fill did not).
 private final class FillView: NSView {
     private let color: NSColor
-    private let radius: CGFloat
-    private let squareFoot: Bool
+    var corners: Corners { didSet { if corners != oldValue { needsDisplay = true } } }
 
-    /// `squareFoot` rounds the upper corners only.
-    init(_ color: NSColor, radius: CGFloat = 0, squareFoot: Bool = false) {
+    init(_ color: NSColor, corners: Corners = Corners()) {
         self.color = color
-        self.radius = radius
-        self.squareFoot = squareFoot
+        self.corners = corners
         super.init(frame: .zero)
     }
 
@@ -479,24 +511,66 @@ private final class FillView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         color.setFill()
-        guard radius > 0 else { return bounds.fill(using: .sourceOver) }
-        // Not flipped, so the foot is at y = 0: a shape that runs on below it
-        // has its lower corners cut off by the view's own edge.
-        var shape = bounds
-        if squareFoot { shape.origin.y -= radius; shape.size.height += radius }
-        NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).fill()
+        corners.path(in: bounds).fill()
+    }
+}
+
+/// The radius of each corner of a rectangle, for a view that is not flipped:
+/// "top" is the edge at the greater y.
+///
+/// Each one its own, because what makes a row of shapes sit well inside a
+/// rounded one is that a corner next to the outer shape's corner turns about
+/// the same centre (its radius the outer one less the space between), while a
+/// corner next to a neighbour stays small.
+struct Corners: Equatable {
+    var topLeft: CGFloat = 0
+    var topRight: CGFloat = 0
+    var bottomLeft: CGFloat = 0
+    var bottomRight: CGFloat = 0
+
+    func path(in rect: NSRect) -> NSBezierPath {
+        // Two corners on one side cannot take more than the side.
+        func fit(_ a: CGFloat, _ b: CGFloat, _ side: CGFloat) -> CGFloat { a + b > side && a + b > 0 ? side / (a + b) : 1 }
+        let scale = max(0, min(fit(topLeft, topRight, rect.width), fit(bottomLeft, bottomRight, rect.width),
+                               fit(topLeft, bottomLeft, rect.height), fit(topRight, bottomRight, rect.height)))
+        let tl = topLeft * scale, tr = topRight * scale, bl = bottomLeft * scale, br = bottomRight * scale
+        let path = NSBezierPath()
+        func turn(_ corner: NSPoint, to end: NSPoint, _ radius: CGFloat) {
+            if radius > 0 { path.appendArc(from: corner, to: end, radius: radius) } else { path.line(to: corner) }
+        }
+        path.move(to: NSPoint(x: rect.minX + bl, y: rect.minY))
+        path.line(to: NSPoint(x: rect.maxX - br, y: rect.minY))
+        turn(NSPoint(x: rect.maxX, y: rect.minY), to: NSPoint(x: rect.maxX, y: rect.minY + br), br)
+        path.line(to: NSPoint(x: rect.maxX, y: rect.maxY - tr))
+        turn(NSPoint(x: rect.maxX, y: rect.maxY), to: NSPoint(x: rect.maxX - tr, y: rect.maxY), tr)
+        path.line(to: NSPoint(x: rect.minX + tl, y: rect.maxY))
+        turn(NSPoint(x: rect.minX, y: rect.maxY), to: NSPoint(x: rect.minX, y: rect.maxY - tl), tl)
+        path.line(to: NSPoint(x: rect.minX, y: rect.minY + bl))
+        turn(NSPoint(x: rect.minX, y: rect.minY), to: NSPoint(x: rect.minX + bl, y: rect.minY), bl)
+        path.close()
+        return path
     }
 }
 
 /// Lays the composer over the phone's screen.
 struct ComposerHost: NSViewRepresentable {
+    /// The radius of the screen's corners, and how far past the screen this
+    /// is laid on every side.
+    let screenCorner: CGFloat
+    let outset: CGFloat
+
     func makeNSView(context: Context) -> ComposerHostView {
         let view = ComposerHostView(frame: .zero)
+        view.screenCorner = screenCorner
+        view.outset = outset
         Composer.shared.host = view
         return view
     }
 
-    func updateNSView(_ view: ComposerHostView, context: Context) {}
+    func updateNSView(_ view: ComposerHostView, context: Context) {
+        view.screenCorner = screenCorner
+        view.outset = outset
+    }
 
     static func dismantleNSView(_ view: ComposerHostView, coordinator: ()) {
         Composer.shared.suspend()
