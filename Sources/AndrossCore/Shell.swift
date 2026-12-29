@@ -26,7 +26,8 @@ public enum Shell {
     /// The cost: a helper andross started does not see a phone on USB. Stopping
     /// it while andross is open does not help: andross runs adb every few
     /// seconds and starts another. The way round is in the README: quit
-    /// andross, start a helper of one's own, open andross.
+    /// andross, stop whatever helper is left, start one of one's own, open
+    /// andross.
     public static let adbLeavesUSBAlone: Void = { setenv("ADB_USB", "0", 0) }()
 
     private static func childEnvironment() -> [String: String] {
