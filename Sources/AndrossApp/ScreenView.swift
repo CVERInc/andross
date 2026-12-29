@@ -159,6 +159,8 @@ struct ScreenAppView: View {
     /// squared-off sticker on a very round slab.
     private static let windowCornerRadius: CGFloat = 55
     private static let screenCornerRadius: CGFloat = windowCornerRadius - embeddedScreenBezel
+    /// Half the width of the hairline round the screen.
+    private static let composerOutset: CGFloat = 0.5
 
     /// Falls back to the window's own aspect until scrcpy reports the real one,
     /// which keeps the first frames from being squeezed through a stale shape.
@@ -204,15 +206,30 @@ struct ScreenAppView: View {
                                     }
                                 )
                             )
-                            // Above the touch layer, so that while it is open
-                            // it is what a click lands on.
-                            .overlay(ComposerHost())
                     }
                     .aspectRatio(screenAspect, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: Self.screenCornerRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: Self.screenCornerRadius, style: .continuous)
                             .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                    )
+                    // Above the touch layer, so that while it is open it is
+                    // what a click lands on, and above the screen's hairline
+                    // too: under it, the line ran bright along the dark panel's
+                    // edge and round its corners, and read as a gap. Half a
+                    // point wider than the screen all round, which is the
+                    // half of the hairline that lies outside it: cut to the
+                    // screen's own shape, the two soft edges fell on the same
+                    // pixels and the phone showed between them in the corners.
+                    .overlay(
+                        // Cut first and widened after: the other way round
+                        // the cut is made at the screen's own size, with a
+                        // rounder corner, and shows more of the phone.
+                        ComposerHost()
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: Self.screenCornerRadius + Self.composerOutset, style: .continuous
+                            ))
+                            .padding(-Self.composerOutset)
                     )
                 } else if let posterImage {
                     // Degraded fallback: scrcpy failed to start (bad/missing

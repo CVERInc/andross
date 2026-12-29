@@ -116,12 +116,13 @@ final class Composer: NSObject, NSTextViewDelegate {
         draft = ""
     }
 
-    /// Esc: closes the field and drops what was in it.
+    /// Esc, the Cancel button, or a click on the dimmed phone: closes the
+    /// field and drops what was in it.
     func cancel() {
         shut(keepingText: false)
     }
 
-    /// Return, or the arrow button.
+    /// Return, or the Send button.
     @objc func commit() {
         guard isOpen, let host else { return }
         // Only the button gets here in mid-composition: Return is the input
@@ -215,21 +216,36 @@ final class Composer: NSObject, NSTextViewDelegate {
     }
 }
 
-/// The dimmed phone and the field at its foot.
+/// The dimmed phone, and over the part of it where Android's keyboard sits,
+/// a field to type in with two buttons under it.
 final class ComposerHostView: NSView {
     let textView = NSTextView()
     private let scroll = NSScrollView()
     private let dim = FillView(.black.withAlphaComponent(0.45))
     /// A colour of its own and not a material: a material takes its tone from
     /// the phone behind it, and over a white page it left white text on pale
-    /// grey.
-    private let panel = FillView(NSColor(calibratedWhite: 0.11, alpha: 0.96), radius: 22, squareFoot: true)
-    private let well = FillView(.white.withAlphaComponent(0.1), radius: 18)
-    private let sendButton = NSButton()
-    private let hint = NSTextField(labelWithString: "Return sends this to the phone. Esc cancels.")
+    /// grey. And all of the colour: asked for at 97%, it came out at about 80
+    /// (read off the pixels), and Android's keyboard showed through it.
+    private let panel = FillView(NSColor(calibratedWhite: 0.11, alpha: 1), radius: 22, squareFoot: true)
+    private let well = FillView(.white.withAlphaComponent(0.1), radius: 16)
+    /// The two ways out, each named with its key, so nothing has to explain
+    /// them.
+    private let cancelButton = ActionButton(title: "Cancel", symbol: "escape", symbolLeads: true,
+                                            fill: NSColor(calibratedWhite: 1, alpha: 0.14), ink: .white) {
+        Composer.shared.cancel()
+    }
+    private let sendButton = ActionButton(title: "Send", symbol: "return", symbolLeads: false,
+                                          fill: ComposerHostView.green, ink: .black) {
+        Composer.shared.commit()
+    }
 
+    static let green = NSColor(calibratedRed: 0x3D / 255, green: 0xDC / 255, blue: 0x84 / 255, alpha: 1)
     private static let font = NSFont.systemFont(ofSize: 15)
-    private static let maxLines: CGFloat = 6
+    /// How much of the phone's height the panel takes: about what Android's
+    /// keyboard takes (835 of 2400 pixels on the phone this was measured on),
+    /// which is the part of the screen nobody needs while typing on a Mac.
+    private static let share: CGFloat = 0.36
+    private static let leastHeight: CGFloat = 150
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -246,7 +262,7 @@ final class ComposerHostView: NSView {
         textView.delegate = Composer.shared
         textView.font = Self.font
         textView.textColor = .white
-        textView.insertionPointColor = NSColor(calibratedRed: 0x3D / 255, green: 0xDC / 255, blue: 0x84 / 255, alpha: 1)
+        textView.insertionPointColor = Self.green
         textView.drawsBackground = false
         textView.isRichText = false
         textView.allowsUndo = true
@@ -265,66 +281,130 @@ final class ComposerHostView: NSView {
         scroll.borderType = .noBorder
         well.addSubview(scroll)
 
-        sendButton.image = NSImage(systemSymbolName: "arrow.up.circle.fill", accessibilityDescription: "Send to the phone")?
-            .withSymbolConfiguration(.init(pointSize: 24, weight: .regular))
-        sendButton.isBordered = false
-        sendButton.imagePosition = .imageOnly
-        sendButton.contentTintColor = textView.insertionPointColor
-        sendButton.target = Composer.shared
-        sendButton.action = #selector(Composer.commit)
-        sendButton.refusesFirstResponder = true
+        panel.addSubview(cancelButton)
         panel.addSubview(sendButton)
-
-        hint.font = .systemFont(ofSize: 10)
-        hint.textColor = NSColor.white.withAlphaComponent(0.55)
-        hint.lineBreakMode = .byTruncatingTail
-        panel.addSubview(hint)
 
         isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
-    /// The dimmed part takes clicks and sends them nowhere: a stray one should
-    /// neither reach the phone nor lose what was typed. It does make sure the
-    /// field still has the keyboard.
-    override func mouseDown(with event: NSEvent) { Composer.shared.refocus() }
+    /// A click on the dimmed phone is Cancel, as a tap beside a sheet is on an
+    /// iPhone, and it stops there: the phone does not get it. A click on the
+    /// panel beside the field and the buttons only makes sure the field still
+    /// has the keyboard.
+    private var pressedOutside = false
+
+    private func isOutside(_ event: NSEvent) -> Bool {
+        !panel.frame.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pressedOutside = isOutside(event)
+        if !pressedOutside { Composer.shared.refocus() }
+    }
     override func mouseDragged(with event: NSEvent) {}
-    override func mouseUp(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        let cancels = pressedOutside && isOutside(event)
+        pressedOutside = false
+        if cancels { Composer.shared.cancel() }
+    }
     override func rightMouseDown(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) {}
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func layout() {
         super.layout()
-        let side: CGFloat = 14
-        let button: CGFloat = 30
-        let padX: CGFloat = 12, padY: CGFloat = 8
-        let line = ceil(Self.font.ascender - Self.font.descender + Self.font.leading)
-        let textWidth = max(bounds.width - side * 2 - button - 8 - padX * 2, 40)
-
-        var textHeight = line
-        if let container = textView.textContainer, let manager = textView.layoutManager {
-            container.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
-            manager.ensureLayout(for: container)
-            textHeight = max(line, ceil(manager.usedRect(for: container).height))
-        }
-        let shown = min(textHeight, line * Self.maxLines)
-        let wellHeight = shown + padY * 2
-        // The foot of the phone's screen is round: the hint keeps clear of it.
-        let hintHeight: CGFloat = 14, bottom: CGFloat = 22, top: CGFloat = 12, gap: CGFloat = 6
-        let panelHeight = top + wellHeight + gap + hintHeight + bottom
+        // The foot of the phone's screen is round: the buttons keep clear of it.
+        let side: CGFloat = 16, top: CGFloat = 14, gap: CGFloat = 10, bottom: CGFloat = 20
+        let buttonHeight: CGFloat = 40, between: CGFloat = 10
+        let padX: CGFloat = 12, padY: CGFloat = 10
+        let panelHeight = min(max(bounds.height * Self.share, Self.leastHeight), bounds.height)
+        let inner = max(bounds.width - side * 2, 80)
 
         dim.frame = bounds
         panel.frame = NSRect(x: 0, y: bounds.height - panelHeight, width: bounds.width, height: panelHeight)
         // The panel is not flipped: its y runs up from its foot.
-        hint.frame = NSRect(x: side + padX, y: bottom, width: bounds.width - (side + padX) * 2, height: hintHeight)
-        well.frame = NSRect(x: side, y: bottom + hintHeight + gap, width: textWidth + padX * 2, height: wellHeight)
+        let half = (inner - between) / 2
+        cancelButton.frame = NSRect(x: side, y: bottom, width: half, height: buttonHeight)
+        sendButton.frame = NSRect(x: side + half + between, y: bottom, width: half, height: buttonHeight)
+        let wellY = bottom + buttonHeight + gap
+        well.frame = NSRect(x: side, y: wellY, width: inner, height: max(panelHeight - wellY - top, 30))
+
+        let textWidth = max(inner - padX * 2, 40)
+        let shown = max(well.frame.height - padY * 2, 18)
+        var textHeight = shown
+        if let container = textView.textContainer, let manager = textView.layoutManager {
+            container.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+            manager.ensureLayout(for: container)
+            textHeight = max(shown, ceil(manager.usedRect(for: container).height))
+        }
         scroll.frame = NSRect(x: padX, y: padY, width: textWidth, height: shown)
-        textView.frame.size = NSSize(width: textWidth, height: max(textHeight, shown))
-        sendButton.frame = NSRect(x: well.frame.maxX + 8, y: well.frame.minY + (min(wellHeight, 36) - button) / 2,
-                                  width: button, height: button)
+        textView.frame.size = NSSize(width: textWidth, height: textHeight)
         textView.scrollRangeToVisible(textView.selectedRange())
+    }
+}
+
+/// A button drawn by hand, for the same reason `FillView` is: a title with the
+/// key that does the same thing, on one colour.
+private final class ActionButton: NSView {
+    private let label: NSAttributedString
+    private let fill: NSColor
+    private let action: () -> Void
+    private var pressed = false { didSet { needsDisplay = true } }
+
+    init(title: String, symbol: String, symbolLeads: Bool, fill: NSColor, ink: NSColor, action: @escaping () -> Void) {
+        self.fill = fill
+        self.action = action
+        let font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        let text = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: ink])
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+            .applying(.init(paletteColors: [ink.withAlphaComponent(0.75)]))
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            let mark = NSAttributedString(attachment: attachment)
+            let space = NSAttributedString(string: "  ", attributes: [.font: font])
+            if symbolLeads {
+                text.insert(space, at: 0)
+                text.insert(mark, at: 0)
+            } else {
+                text.append(space)
+                text.append(mark)
+            }
+        }
+        label = text
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override var isOpaque: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (pressed ? fill.blended(withFraction: 0.25, of: .black) ?? fill : fill).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 13, yRadius: 13).fill()
+        let size = label.size()
+        label.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+    }
+
+    override func mouseDown(with event: NSEvent) { pressed = true }
+    override func mouseDragged(with event: NSEvent) {
+        pressed = bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        pressed = false
+        if inside { action() }
+    }
+    override func accessibilityPerformPress() -> Bool {
+        action()
+        return true
     }
 }
 
