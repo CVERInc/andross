@@ -54,9 +54,8 @@ public struct HomeApp: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// Every profile's apps, in the order Android lists the profiles. Which one
-/// is in front on the phone doesn't matter here: opening an app brings its
-/// profile forward.
+/// Every profile's apps, in the order Android lists the profiles. Both show
+/// on the one screen, so there is no "which one is in front".
 public func homeApps(users: [EmulatorManager.AndroidUser],
                      packages: (Int) -> [String]) -> [HomeApp] {
     // A phone that hasn't answered yet still has its first profile.

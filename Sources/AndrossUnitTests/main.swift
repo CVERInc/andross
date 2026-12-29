@@ -205,7 +205,7 @@ expectEqual(users.count, 3, "users parses three identities")
 expect(users[0].userId == 0 && users[0].name == "Owner" && users[0].isRunning, "owner row parsed with running state")
 expect(users[1].userId == 10 && users[1].name == "line-work" && !users[1].isRunning, "secondary row parsed, not running")
 expectEqual(users[2].name, "line-creator", "third row name parsed")
-expect(!users.contains { $0.isProfile }, "full users are not profiles")
+expect(!users.contains { $0.isWorkProfile }, "separate users are not work profiles")
 expectEqual(AndrossParse.profiles(from: usersOutput).map(\.userId), [0],
             "separate Android users are not among a phone's profiles: the first stands alone")
 
@@ -216,7 +216,12 @@ Users:
 \tUserInfo{11:工作 a:b:1030} running
 \tUserInfo{12:running late:1010}
 """)
-expectEqual(profileUsers.map(\.isProfile), [false, true, true], "profiles told apart by their flags")
+expectEqual(profileUsers.map(\.isWorkProfile), [false, true, false], "the work profile told apart by its flag, from the first and from a clone")
+expectEqual(AndrossParse.profiles(from: """
+Users:
+\tUserInfo{0:Owner:4c13} running
+\tUserInfo{12:a clone:1010} running
+""").map(\.userId), [0], "a profile of another kind is not the phone's second")
 expectEqual(AndrossParse.profiles(from: """
 Users:
 \tUserInfo{0:Owner:4c13} running

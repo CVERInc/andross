@@ -13,7 +13,10 @@ import AndrossCore
 //   ANDROSS_IT_SERIAL=<serial>    test this already-running phone, leave it on
 //
 // With ANDROSS_IT_MAKE=1 as well, a phone of that name that is not there yet
-// is made first and moved to the Trash at the end, passed or failed.
+// is made first and moved to the Trash at the end, passed or failed. A phone
+// it made is marked as such inside, so one left by a run that was cut short
+// is used again and trashed by the next. A phone it did not make is never
+// trashed.
 //
 // Run via: ANDROSS_IT_AVD=scratch ./scripts/test.sh integration
 
@@ -21,13 +24,25 @@ let manager = EmulatorManager.shared
 var bootedByUs = false
 var madeByUs: String? = nil
 
+/// The file that says this program made a phone, inside that phone's folder.
+func madeMark(_ name: String) -> String {
+    NSHomeDirectory() + "/.android/avd/\(name).avd/made-by-andross-integration"
+}
+
 @MainActor func cleanup() {
+    var off = true
     if bootedByUs {
         _ = manager.stopAll()
         // A phone that is still on holds its files open.
-        _ = waitFor("emulator shutdown", timeoutSeconds: 60) { manager.connectedEmulators().isEmpty }
+        off = waitFor("emulator shutdown", timeoutSeconds: 60) { manager.connectedEmulators().isEmpty }
+        bootedByUs = false
     }
     if let name = madeByUs {
+        madeByUs = nil
+        guard off else {
+            print("… \(name) is still on: left where it is")
+            return
+        }
         print(manager.deleteAVD(name: name) ? "… \(name) moved to the Trash" : "… \(name) could not be moved to the Trash")
     }
 }
@@ -75,13 +90,20 @@ if let attached = env["ANDROSS_IT_SERIAL"] {
     guard manager.connectedEmulators().isEmpty else {
         fail("an emulator is already running — stop it before the integration run")
     }
-    if let name = env["ANDROSS_IT_AVD"], env["ANDROSS_IT_MAKE"] == "1", !manager.phoneNameTaken(name) {
-        guard await manager.createAVD(name: name, displayName: name, profile: .phonePortrait, onProgress: { _, _ in }) else {
-            fail("could not make the phone \(name)")
+    if let name = env["ANDROSS_IT_AVD"], env["ANDROSS_IT_MAKE"] == "1" {
+        if !manager.phoneNameTaken(name) {
+            // From here on it is ours to clear away, half made or whole.
+            madeByUs = name
+            guard await manager.createAVD(name: name, displayName: name, profile: .phonePortrait, onProgress: { _, _ in }),
+                  FileManager.default.createFile(atPath: madeMark(name), contents: nil) else {
+                fail("could not make the phone \(name)")
+            }
+            avds = manager.listAVDs()
+            pass("made the throwaway phone \(name)")
+        } else if FileManager.default.fileExists(atPath: madeMark(name)) {
+            madeByUs = name
+            pass("\(name) was made by an earlier run of this program: used again, and trashed at the end")
         }
-        madeByUs = name
-        avds = manager.listAVDs()
-        pass("made the throwaway phone \(name)")
     }
     guard let avd = env["ANDROSS_IT_AVD"], avds.contains(avd) else {
         fail("set ANDROSS_IT_AVD to a throwaway phone (found: \(avds.joined(separator: ", ")))")
@@ -113,35 +135,33 @@ var usersBefore = manager.listUsers(serial: serial)
 guard usersBefore.contains(where: { $0.userId == 0 }) else {
     fail("owner user (0) not found in: \(usersBefore)")
 }
-for leftover in usersBefore where leftover.name.hasPrefix("andross it") {
-    if manager.deleteUser(serial: serial, id: leftover.userId) {
-        print("… removed leftover test identity \(leftover.userId) from an earlier run")
-    }
-}
-usersBefore = manager.listUsers(serial: serial)
 pass("listUsers: \(usersBefore.map { "\($0.userId):\($0.name)" }.joined(separator: ", "))")
 
 /// What Android itself lists, andross's two and any other.
-@MainActor func everyUser() -> [(userId: Int, name: String, isRunning: Bool, isProfile: Bool)] {
+@MainActor func everyUser() -> [(userId: Int, name: String, isRunning: Bool, isWorkProfile: Bool)] {
     AndrossParse.users(from: shell(serial, "pm list users"))
 }
-for leftover in everyUser() where leftover.name.hasPrefix("andross it") {
+// The names this program gives, and no others: what an earlier run left.
+let profileName = "andross it's 工作", thirdName = "andross it three", strayName = "andross it stray"
+for leftover in everyUser() where leftover.userId != 0 && [profileName, thirdName, strayName].contains(leftover.name) {
     shell(serial, "pm remove-user \(leftover.userId)")
     print("… removed leftover Android user \(leftover.userId) from an earlier run")
 }
-// Android takes a moment over a removal.
-guard usersBefore.count == 1, waitFor("leftovers gone", timeoutSeconds: 20, condition: { everyUser().count == 1 }) else {
+// Android takes a moment over a removal, so the lists are read again each time.
+guard waitFor("leftovers gone", timeoutSeconds: 20, condition: {
+    usersBefore = manager.listUsers(serial: serial)
+    return usersBefore.count == 1 && everyUser().count == 1
+}) else {
     fail("this phone already has a profile or another user — use a throwaway phone")
 }
 
 // 4. The profile runs beside the first, which stays in front
-let profileName = "andross it's 工作"
 guard let profile = manager.createUser(serial: serial, name: profileName) else {
     fail("createUser failed")
 }
 guard let listed = manager.listUsers(serial: serial).first(where: { $0.userId == profile.userId }),
       listed.name == profileName, listed.isRunning,
-      everyUser().first(where: { $0.userId == profile.userId })?.isProfile == true else {
+      everyUser().first(where: { $0.userId == profile.userId })?.isWorkProfile == true else {
     fail("expected a running profile named '\(profileName)'; got \(manager.listUsers(serial: serial))")
 }
 guard manager.currentUserId(serial: serial) == 0 else {
@@ -172,7 +192,7 @@ if let pkg = manager.listThirdPartyPackages(serial: serial, userId: 0).first {
 }
 
 // 5. A phone has two: a third is refused, and nothing is made in its place
-guard manager.createUser(serial: serial, name: "andross it three") == nil else {
+guard manager.createUser(serial: serial, name: thirdName) == nil else {
     fail("a third profile was made")
 }
 guard everyUser().count == 2 else {
@@ -182,7 +202,7 @@ pass("a third profile is refused and Android has the same two as before")
 
 // 5a. An Android user made behind andross's back is not one of the phone's
 // profiles.
-let strayOutput = shell(serial, "pm create-user 'andross it stray'")
+let strayOutput = shell(serial, "pm create-user \(Shell.quoted(strayName))")
 guard let stray = AndrossParse.createdUserId(from: strayOutput) else {
     fail("could not make a separate Android user to test with: \(strayOutput)")
 }

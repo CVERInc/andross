@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Identity (user profile) sandboxes & packages
 //
 // A phone has two: the first profile, and one that lives alongside it
-// (Android's "work profile" type). Both run at once, on one home screen, with
+// (Android's "work profile" type, the only one counted here). Both run at once, on one home screen, with
 // separate app data, photos and contacts. Android allows one such per phone,
 // and andross makes no other kind.
 //
@@ -99,8 +99,12 @@ extension EmulatorManager {
     @discardableResult
     public func launchApp(serial: String, packageName: String, userId: Int? = nil) -> Bool {
         let asUser = userId.map { ["--user", "\($0)"] } ?? []
-        // A profile may be stopped; its apps can't open until it is running.
         if let userId, userId != 0 {
+            // Only for a profile of this phone as it is now. A tile kept
+            // from an earlier time can name an Android user that is gone, or
+            // one andross leaves alone: that one is not to be started.
+            guard listUsers(serial: serial).contains(where: { $0.userId == userId }) else { return false }
+            // A profile may be stopped; its apps can't open until it is running.
             adb(serial, ["shell", "am", "start-user", "-w", "\(userId)"])
         }
         let resolve = adb(serial, ["shell", "cmd", "package", "resolve-activity", "--brief"] + asUser + [
